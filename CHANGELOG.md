@@ -1,5 +1,53 @@
 # Changelog
 
+## 1.0.4 — 2026-11-27
+
+- Plane-wave hybrid functionals: nonlocal PAW Fock exchange for PBE0,
+  HSE06, SCAN0 and r²SCAN0, block `!CONTROL!DFT!FOCK` (`AEXX`,
+  `HFSCREEN` or `MU`, `CORE`, `ACE`, `RCOMP`). Pair densities in plane
+  waves with PAW compensation charges, one-center and frozen-core
+  core–valence exchange, erfc screening with the short-range PBE
+  exchange hole for HSE06, the Born–von-Kármán treatment of the Coulomb
+  singularity, adaptively compressed exchange (19 times faster for
+  Si₈), k-points, space-group symmetry, collinear and non-collinear
+  spin, forces and stress, MPI over k-point groups. Works with all
+  eigensolvers and the variational mixer.
+- Validated against VASP 6.4.2: the band-gap shift from PBE to PBE0 and
+  HSE06 agrees within 0.3–2 % for Si, C, MgO and MnO, the PBE0
+  FM–AFM energy of MnO within 1 meV and of NiO within 10 meV. With the
+  HBS Ni setup the NiO shift is 9 % smaller than with the VASP Ni
+  POTCAR (see `doc/KNOWN_ISSUES.md`).
+- New regression case `si_hybrid` (PBE0 full mesh, symmetry and RMM-DIIS,
+  HSE06, finite-difference force) and tutorial example
+  `examples/tutorial/07_si_hybrid`.
+- README: separate entries for the plane-wave and the on-site hybrid
+  functionals.
+- MPI: fixed the creation of a second communicator split from the same
+  parent, which dropped the first one.
+- Not yet available with hybrids: `GAMMASUPER=T`, the onsite hybrids
+  (`!NTBO`) in the same run, B3LYP.
+
+## 1.0.3 — 2026-11-21
+
+- Onsite hybrids: the swap term of PBE-SL0r is now applied also at
+  `a_x=0`. Before, it was skipped when the admixture was zero, which
+  made the PBE-SL0r total energy jump between `a_x=0` and small `a_x`
+  (MnO by 12 eV).
+  Results of PBE-SL0r at `a_x=0` change. All other results are unchanged.
+- Onsite hybrids with MPI: the onsite energy loop is split over the MPI
+  tasks and the transformation to the tight-binding orbitals is cached
+  per k-point. An 80-atom CaMnO₃ supercell with SCAN0r runs 1.5 times
+  faster per iteration on 48 cores, with energies equal to within
+  5×10⁻¹⁰ Ha.
+- Diagnostic environment variable `VESPAW_DIAG_NOSWAP` (any nonempty
+  value) omits the swap term.
+- Installation: Open MPI transport settings for MPI runs on cluster
+  nodes (`OMPI_MCA_pml=ob1 OMPI_MCA_btl=self,sm`), see `doc/INSTALL.md`.
+- Theory book: foundations, line search per mixer, certificates C1 and
+  C2, L-BFGS, DFT+U, symmetry, dipole correction, relativistic setups and
+  spin-orbit coupling, MPI and the full PAW force formula.
+- The method paper is cited as arXiv:2611.20789. CI runs on macos-15.
+
 ## 1.0.2 — 2026-10-11
 
 - Test suite: the runs behind Table I of the method paper (direct

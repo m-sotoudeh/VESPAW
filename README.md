@@ -43,9 +43,20 @@ energy shows that a calculation had not converged.
   occupations as an independent variational reference.
 - **Functionals**, checked against libxc (to machine precision) and VASP:
   LDA (PZ, PW92), GGA (PBE, RPBE, PW91, revPBE, PBEsol, BLYP, BP86),
-  meta-GGA (SCAN and r²SCAN with orbital τ, SCAN-L), the local hybrids
-  PBE0r, PBE-SL0r, SCAN0r and r²SCAN0r, DFT+U. Selected by name (`TYPE='PBEsol'`) or by
-  the VASP tags (`'PS'`, `'RP'`, …).
+  meta-GGA (SCAN and r²SCAN with orbital τ, SCAN-L), DFT+U. Selected by
+  name (`TYPE='PBEsol'`) or by the VASP tags (`'PS'`, `'RP'`, …).
+- **Hybrid functionals**: plane-wave PAW Fock exchange for PBE0, HSE06,
+  SCAN0 and r²SCAN0 (`!DFT!FOCK AEXX=0.25 HFSCREEN=0.2 !END`), with
+  adaptively compressed exchange, k-points, symmetry, spin–orbit
+  spinors, forces, stress and MPI; band-gap shifts within 2 % of VASP
+  for Si, C, MgO and MnO.
+- **On-site hybrid functionals**: PBE0r, PBE-SL0r, SCAN0r and r²SCAN0r
+  (`!CONTROL!DFT!NTBO MODUS='HYBRID' HFWEIGHT=0.25 !END`) add exact
+  exchange only inside the atomic spheres, evaluated in a basis of
+  natural tight-binding orbitals, at nearly semilocal cost. Suited to
+  localized d electrons in transition-metal oxides and to cells of about
+  a hundred atoms. The operator acts in all eigensolvers, with forces,
+  stress and MPI.
 - **Physics**: collinear and non-collinear spin, spin–orbit coupling,
   finite electron temperature, dipole correction, forces and stress,
   Car–Parrinello molecular dynamics, space-group symmetry.
@@ -83,6 +94,61 @@ A calculation is started with `vespaw name.cntl` (control file
 `name.cntl`, structure `name.strc`) or from YAML input with
 `vespaw run input.yaml`; see [doc/USAGE.md](doc/USAGE.md) and the
 tutorial.
+
+## System requirements and demo
+
+**Operating systems.** Linux and macOS, on x86_64 or Apple Silicon. No
+special hardware is needed. Tested on:
+
+| System | Compiler and libraries |
+|---|---|
+| macOS 26.6, Apple M3 laptop (8 cores) | gfortran 15.1, OpenBLAS 0.3.29, FFTW 3.3.10, HDF5 1.14.5, Open MPI 5.0.7 (Homebrew) |
+| macOS 15, arm64 (CI) | gfortran, OpenBLAS, FFTW, HDF5, Open MPI (Homebrew) |
+| Ubuntu 24.04, x86_64 (CI) | gfortran, OpenBLAS, FFTW3, HDF5, Open MPI (system packages) |
+| Linux cluster (bwHPC JUSTUS 2) | environment modules |
+
+**Dependencies.**
+- Required: a Fortran compiler (gfortran 13 to 15 are tested), BLAS/LAPACK
+  (OpenBLAS), FFTW3, and HDF5 with the Fortran interface.
+- Optional: an MPI library for the parallel build; Python 3 for the test
+  suite, the YAML input and the Python API.
+
+`install.sh` installs whatever is missing ([doc/INSTALL.md](doc/INSTALL.md)).
+
+**Install time.** About 7 minutes on the M3 laptop above, with the
+libraries already installed. Building the serial and MPI versions takes
+about 5.5 minutes, and the demo below takes the rest. Installing the
+libraries first adds time that depends on the network.
+
+**Demo.** `install.sh` ends with a demo that checks the build. It runs the
+regression cases `pbe_atom` (a PBE atom) and `si8_gamma` (an 8-atom Si cell,
+solved with the Davidson, RMM-DIIS and CG eigensolvers and with
+Car–Parrinello dynamics), first serially and then on two MPI tasks. To run
+it again at any time:
+
+```sh
+python3 testsuite/run.py pbe_atom si8_gamma
+```
+
+*Expected output:*
+1. one line per run, giving its energy, iteration count and band gap;
+2. `[PASS]` lines comparing the energies and gaps with stored references
+   and with each other;
+3. a final line, `2/2 regression cases passed`.
+
+*Expected run time* on the laptop above: about 1 minute serially, and
+about 40 s for `si8_gamma` on two MPI tasks.
+
+The full suite (`python3 testsuite/run.py`) has 23 cases: functionals,
+DFT+U, local and plane-wave hybrids, spin–orbit coupling, forces,
+relaxation and symmetry. It takes about 2 hours (2 h 4 min measured) on
+the same laptop, without the long runs marked optional.
+
+**Reproducing the results of the method paper** (arXiv:2611.20789).
+The input files, scripts and per-system results of every calculation in
+the paper are in the archive `inputs.zip`, with a README for each
+calculation. The archive comes with the paper's Supplementary
+Information and will also be archived on Zenodo.
 
 ## Documentation
 
@@ -128,8 +194,10 @@ If you use VESPAW, please cite
 - the software: M. Sotoudeh, *VESPAW: variational electronic structure
   with projector augmented waves*, Zenodo,
   [doi:10.5281/zenodo.23295633](https://doi.org/10.5281/zenodo.23295633);
-- the variational self-consistency method: M. Sotoudeh, *The Kohn–Sham
-  Hamiltonian as the variational object* (manuscript in preparation, 2026);
+- the variational self-consistency method and the C1/C2 certificates:
+  M. Sotoudeh, *Detecting false self-consistency in density-functional
+  calculations*, arXiv:2611.20789 (2026),
+  [doi:10.48550/arXiv.2611.20789](https://doi.org/10.48550/arXiv.2611.20789);
 - the PAW method: P. E. Blöchl, Phys. Rev. B **50**, 17953 (1994);
 - for the local hybrids: M. Sotoudeh *et al.*, Phys. Rev. B **95**,
   235150 (2017); P. E. Blöchl, C. F. J. Walther and Th. Pruschke,
