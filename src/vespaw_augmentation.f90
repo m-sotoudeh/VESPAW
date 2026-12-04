@@ -101,7 +101,7 @@ END MODULE AUGMENTATION_MODULE
       ID(9)='CORE RELAXATION'          
       ID(10)='EXTERNAL 1CENTER POTENTIAL'          
       DO I=1,NE
-        VAL(NE)=0.D0
+        VAL(I)=0.D0
       ENDDO
       RETURN
       END
@@ -117,14 +117,20 @@ END MODULE AUGMENTATION_MODULE
       CHARACTER(*),INTENT(IN) :: ID_
       REAL(8)     ,INTENT(IN) :: VAL_
       INTEGER(4)              :: I
+      LOGICAL(4)              :: TFOUND
 !     ******************************************************************
+      TFOUND=.FALSE.
+!$omp critical(vespaw_aug_add)
       IF(.NOT.TINI) CALL AUGMENTATION_INI
       DO I=1,NE
         IF(ID_.EQ.ID(I)) THEN
           VAL(I)=VAL(I)+VAL_
-          RETURN
+          TFOUND=.TRUE.
+          EXIT
         END IF
       ENDDO
+!$omp end critical(vespaw_aug_add)
+      IF(TFOUND) RETURN
       CALL ERROR$MSG('ID NOT RECOGNIZED')
       CALL ERROR$CHVAL('ID ON INPUT   ',ID_)
       DO I=1,NE
@@ -218,6 +224,7 @@ END MODULE AUGMENTATION_MODULE
 !     ==================================================================
 !     ==   RECEIVE PARTIAL WAVES FROM SETUP OBJECT                    ==
 !     ==================================================================
+!$omp critical(vespaw_setup)
       CALL SETUP$ISELECT(ISP)
       CALL SETUP$GETI4('GID',GID)
       CALL RADIAL$GETI4(GID,'NR',NR)
@@ -239,6 +246,8 @@ END MODULE AUGMENTATION_MODULE
       CALL SETUP$GETR8A('AECORE',NR,AECORE)
       CALL SETUP$GETR8A('PSCORE',NR,PSCORE)
       CALL SETUP$GETR8('AEZ',AEZ)
+      CALL SETUP$UNSELECT()
+!$omp end critical(vespaw_setup)
 !     
 !     ==================================================================
 !     ==   CALCULATE ONE CENTER CHARGE DENSITY                        ==
@@ -263,7 +272,6 @@ END MODULE AUGMENTATION_MODULE
         WRITE(*,FMT='(A63)')'MULTIPOLE MOMENTS'
         WRITE(*,FMT='(9E12.5)')QLM(:)
       END IF
-      CALL SETUP$UNSELECT()
                    CALL TRACE$POP
       RETURN
       END
@@ -271,7 +279,6 @@ END MODULE AUGMENTATION_MODULE
 !     ..................................................................
       SUBROUTINE AUGMENTATION$SPHERE(ISP,IAT,LMNX,NDIMD,DENMAT,EDENMAT &
      &                              ,LMRX,VQLM,RHOB,POTB,DATH,DO)
-      USE AUGMENTATION_MODULE, ONLY: XCVTAU
 !     ******************************************************************
 !     **                                                              **
 !     **                                                              **
@@ -351,7 +358,8 @@ END MODULE AUGMENTATION_MODULE
       REAL(8)   ,ALLOCATABLE  :: AETAU(:,:,:),PSTAU(:,:,:)  !(NR,LMXTAU,NDIMD)
       REAL(8)   ,ALLOCATABLE  :: VTAU_AE(:,:,:),VTAU_PS(:,:,:) !(NR,LMXTAU,NDIMD), D(EXCDENS)/D(TAU)
       REAL(8)   ,ALLOCATABLE  :: RHO_PAD(:,:,:),TAU_PAD(:,:,:) !(NR,LMXCOM,NDIMD)
-      REAL(8)   ,ALLOCATABLE  :: VXC_PAD(:,:,:)               !(NR,LMXCOM,NDIMD)
+      REAL(8)   ,ALLOCATABLE  :: VXC_PAD(:,:,:),VTAU_PAD(:,:,:) !(NR,LMXCOM,NDIMD)
+      REAL(8)   ,ALLOCATABLE  :: RHO_CORE(:,:,:),TAU_CORE(:,:,:),VTAU_CORE(:,:,:)
       COMPLEX(8),ALLOCATABLE  :: DATH_TAU_AE(:,:),DATH_TAU_PS(:,:) !(LMNX,LMNX)
 !     ******************************************************************
                             CALL TRACE$PUSH('AUGMENTATION$SPHERE')
@@ -361,6 +369,7 @@ END MODULE AUGMENTATION_MODULE
 !     ==================================================================
 !     ==  COLLECT ATOM-TYPE SPECIFIC INFORMATION FROM SETUP OBJECT    ==
 !     ==================================================================
+!$omp critical(vespaw_setup)
       CALL SETUP$ISELECT(ISP)
       CALL SETUP$GETI4('GID',GID)
       CALL RADIAL$GETI4(GID,'NR',NR)
@@ -400,6 +409,7 @@ END MODULE AUGMENTATION_MODULE
       CALL AUGMENTATION_EXPANDDA(LNX,LMNX,LOX,NDIMD,DTKIN1,DTKIN)
       DEALLOCATE(DTKIN1)
       CALL SETUP$UNSELECT()
+!$omp end critical(vespaw_setup)
 !
 !     ==================================================================
 !     ==  SELF TEST                                                   ==
@@ -500,16 +510,18 @@ END MODULE AUGMENTATION_MODULE
       ALLOCATE(RHO(NR,LMRX,1))
       RHO(:,:,1)=PSRHO(:,:,1)
       RHO(:,1,1)=RHO(:,1,1)+PSCORE(:)   
-      CALL AUGMENTATION_ADJUSTVQLM(GID,NR,LMRX,RHO,RCSM,QLM,VQLM1)
+      CALL AUGMENTATION_ADJUSTVQLM(GID,NR,LMRX,RHO,RCSM,QLM,RHOB,VQLM1)
       VQLM1(:)=VQLM1(:)+VQLM(:)
       DEALLOCATE(RHO)
 !     
 !     ================================================================
 !     ==  NEW SOFT CORE                                             ==
 !     ================================================================
+!$omp critical(vespaw_setup)
       CALL SETUP$ISELECT(ISP)
       CALL SETUP$GETCH('SOFTCORETYPE',SOFTCORETYPE)
       CALL SETUP$UNSELECT()
+!$omp end critical(vespaw_setup)
       IF(SOFTCORETYPE.EQ.'NONE') THEN
         DECORE=0.D0
       ELSE 
@@ -541,8 +553,16 @@ END MODULE AUGMENTATION_MODULE
       ALLOCATE(RHO(NR,LMRX,NDIMD))
 !     == CORE ONLY EXCHANGE ENERGY (ALWAYS SPHERICAL -- LMRX=1, NO       ==
 !     == LXCOM PADDING NEEDED) ========================================
-      IF(TTSCANDELOC) CALL AUGMENTATION_XC$SETTAU(NR,1,1,RESHAPE(AETAUCORE,(/NR,1,1/)))
-      CALL AUGMENTATION_XC(GID,NR,1,1,AECORE,COREEXC,AEXCPOT(:,1,1))
+      IF(TTSCANDELOC) THEN
+        ALLOCATE(RHO_CORE(NR,1,1),TAU_CORE(NR,1,1),VTAU_CORE(NR,1,1))
+        RHO_CORE(:,1,1)=AECORE(:)
+        TAU_CORE(:,1,1)=AETAUCORE(:)
+        CALL AUGMENTATION_XC_TSCANDELOC(GID,NR,1,1,RHO_CORE,TAU_CORE &
+     &                                 ,COREEXC,AEXCPOT(:,1:1,1:1),VTAU_CORE)
+        DEALLOCATE(RHO_CORE,TAU_CORE,VTAU_CORE)
+      ELSE
+        CALL AUGMENTATION_XC(GID,NR,1,1,AECORE,COREEXC,AEXCPOT(:,1,1))
+      END IF
       AEXCPOT(:,:,:)=0.D0
 !     == AE-EXCHANGE ENERGY AND POTENTIAL. WHEN NON-SPHERICAL           ==
 !     == (LMXCOM>1), ZERO-PAD RHO/TAU TO THE COMMON LXCOM RANGE BEFORE  ==
@@ -557,17 +577,17 @@ END MODULE AUGMENTATION_MODULE
       RHO(:,1,1)=RHO(:,1,1)+AECORE(:)
       IF(TTSCANDELOC) THEN
         ALLOCATE(RHO_PAD(NR,LMXCOM,NDIMD),TAU_PAD(NR,LMXCOM,NDIMD))
-        ALLOCATE(VXC_PAD(NR,LMXCOM,NDIMD))
+        ALLOCATE(VXC_PAD(NR,LMXCOM,NDIMD),VTAU_PAD(NR,LMXCOM,NDIMD))
         RHO_PAD(:,:,:)=0.D0
         RHO_PAD(:,1:LMRX,:)=RHO(:,:,:)
         TAU_PAD(:,:,:)=0.D0
         TAU_PAD(:,1:LMXTAU,:)=AETAU(:,:,:)
-        CALL AUGMENTATION_XC$SETTAU(NR,LMXCOM,NDIMD,TAU_PAD)
-        CALL AUGMENTATION_XC(GID,NR,LMXCOM,NDIMD,RHO_PAD,AEEXC,VXC_PAD)
+        CALL AUGMENTATION_XC_TSCANDELOC(GID,NR,LMXCOM,NDIMD,RHO_PAD,TAU_PAD &
+     &                                 ,AEEXC,VXC_PAD,VTAU_PAD)
         AEXCPOT(:,:,:)=VXC_PAD(:,1:LMRX,:)
         ALLOCATE(VTAU_AE(NR,LMXTAU,NDIMD))
-        VTAU_AE(:,:,:)=XCVTAU(:,1:LMXTAU,:)
-        DEALLOCATE(RHO_PAD,TAU_PAD,VXC_PAD)
+        VTAU_AE(:,:,:)=VTAU_PAD(:,1:LMXTAU,:)
+        DEALLOCATE(RHO_PAD,TAU_PAD,VXC_PAD,VTAU_PAD)
       ELSE
         CALL AUGMENTATION_XC(GID,NR,LMRX,NDIMD,RHO,AEEXC,AEXCPOT)
       END IF
@@ -577,17 +597,17 @@ END MODULE AUGMENTATION_MODULE
       RHO(:,1,1)=RHO(:,1,1)+PSCORE(:)
       IF(TTSCANDELOC) THEN
         ALLOCATE(RHO_PAD(NR,LMXCOM,NDIMD),TAU_PAD(NR,LMXCOM,NDIMD))
-        ALLOCATE(VXC_PAD(NR,LMXCOM,NDIMD))
+        ALLOCATE(VXC_PAD(NR,LMXCOM,NDIMD),VTAU_PAD(NR,LMXCOM,NDIMD))
         RHO_PAD(:,:,:)=0.D0
         RHO_PAD(:,1:LMRX,:)=RHO(:,:,:)
         TAU_PAD(:,:,:)=0.D0
         TAU_PAD(:,1:LMXTAU,:)=PSTAU(:,:,:)
-        CALL AUGMENTATION_XC$SETTAU(NR,LMXCOM,NDIMD,TAU_PAD)
-        CALL AUGMENTATION_XC(GID,NR,LMXCOM,NDIMD,RHO_PAD,PSEXC,VXC_PAD)
+        CALL AUGMENTATION_XC_TSCANDELOC(GID,NR,LMXCOM,NDIMD,RHO_PAD,TAU_PAD &
+     &                                 ,PSEXC,VXC_PAD,VTAU_PAD)
         PSXCPOT(:,:,:)=VXC_PAD(:,1:LMRX,:)
         ALLOCATE(VTAU_PS(NR,LMXTAU,NDIMD))
-        VTAU_PS(:,:,:)=XCVTAU(:,1:LMXTAU,:)
-        DEALLOCATE(RHO_PAD,TAU_PAD,VXC_PAD)
+        VTAU_PS(:,:,:)=VTAU_PAD(:,1:LMXTAU,:)
+        DEALLOCATE(RHO_PAD,TAU_PAD,VXC_PAD,VTAU_PAD)
       ELSE
         CALL AUGMENTATION_XC(GID,NR,LMRX,NDIMD,RHO,PSEXC,PSXCPOT)
       END IF
@@ -630,6 +650,7 @@ END MODULE AUGMENTATION_MODULE
 !     ==========================================================================
 !     ==  SEND DENSITIES TO HYPERFINE-PARAMETER OBJECT                        ==
 !     ==========================================================================
+!$omp critical(vespaw_sphere_io)
       CALL AUGMENTATION_FEEDHYPERFINE(GID,NR,LMRX,NDIMD &
      &         ,IAT,AERHO,AECORE,PSRHO,PSCORE,AEHPOT,PSHPOT)
 !     
@@ -645,6 +666,7 @@ END MODULE AUGMENTATION_MODULE
 !     ==  EVALUATE CORE SHIFTS                                                ==
 !     ==========================================================================
       CALL CORE_CORESHIFTS(IAT,ISP,GID,NR,LMRX,AETOTPOT)
+!$omp end critical(vespaw_sphere_io)
 !
       DEALLOCATE(AEHPOT)
       DEALLOCATE(PSHPOT)
@@ -745,11 +767,13 @@ END MODULE AUGMENTATION_MODULE
 !     ================================================================
 !     ==  APPLY EXTERNAL POTENTIAL                                  ==
 !     ================================================================
+!$omp critical(vespaw_sphere_io)
       CALL ATOMLIST$GETCH('NAME',IAT,ATOM)
       ALLOCATE(DATP(LMNX,LMNX,NDIMD))
       CALL EXTERNAL1CPOT$APPLY(ATOM,LMNX,NDIMD,DENMAT,DATP,DETOT)
       DATH(:,:,:)=DATH(:,:,:)+CMPLX(DATP(:,:,:),0.D0,KIND=8)
       DEALLOCATE(DATP)
+!$omp end critical(vespaw_sphere_io)
       CALL AUGMENTATION_ADD('EXTERNAL 1CENTER POTENTIAL',DETOT)
 !     
 !     ================================================================
@@ -802,6 +826,7 @@ STOP
 !     **                                                              **
 !     **                                                              **
 !     ****************************************** P.E. BLOECHL, 1991 ****
+      USE SPHERICAL_MODULE, ONLY: GAUNTMAT,LMXX
       IMPLICIT NONE
       INTEGER(4),INTENT(IN) :: NR
       INTEGER(4),INTENT(IN) :: LNX
@@ -812,9 +837,10 @@ STOP
       REAL(8)   ,INTENT(IN) :: PHI(NR,LNX)
       REAL(8)   ,INTENT(OUT):: RHOL(NR,LMRX)
       INTEGER(4)             :: LMN1,LN1,L1,IM1,LMN2,LN2,L2,IM2
-      INTEGER(4)             :: LM1,LM2,LM3
+      INTEGER(4)             :: LM1,LM2,LM3,LMAXX
       REAL(8)                :: CG     !CLEBSCH GORDAN COEFFICIENT
       REAL(8)                :: SVAR
+      REAL(8)                :: PHI12(NR)
 !     ******************************************************************
 !
 !     ==================================================================
@@ -825,6 +851,7 @@ STOP
 !     ==  ADD VALENCE CHARGE DENSITY                                  ==
 !     ==================================================================
       RHOL(:,:)=0.D0
+      LMAXX=LMXX
       LMN1=0
       DO LN1=1,LNX
         L1=LOX(LN1)
@@ -834,17 +861,28 @@ STOP
           LMN2=0
           DO LN2=1,LNX
             L2=LOX(LN2)
+            PHI12(:)=PHI(:,LN1)*PHI(:,LN2)
             DO IM2=1,2*L2+1
               LMN2=LMN2+1
               LM2=L2**2+IM2
-              DO LM3=1,LMRX
-                CALL CLEBSCH(LM1,LM2,LM3,CG)
-                IF(CG.NE.0.D0) THEN
-!                 == ASSUMES REAL PARTIAL WAVES ==================
-                  SVAR=CG*REAL(DENMAT(LMN1,LMN2))
-                  RHOL(:,LM3)=RHOL(:,LM3)+SVAR*PHI(:,LN1)*PHI(:,LN2)
-                END IF
-              ENDDO
+              IF(MAX(LM1,LM2,LMRX).LE.LMAXX) THEN
+                DO LM3=1,LMRX
+                  CG=GAUNTMAT(LM1,LM2,LM3)
+                  IF(CG.NE.0.D0) THEN
+                    SVAR=CG*REAL(DENMAT(LMN1,LMN2))
+                    RHOL(:,LM3)=RHOL(:,LM3)+SVAR*PHI12(:)
+                  END IF
+                ENDDO
+              ELSE
+                DO LM3=1,LMRX
+                  CALL CLEBSCH(LM1,LM2,LM3,CG)
+                  IF(CG.NE.0.D0) THEN
+!                   == ASSUMES REAL PARTIAL WAVES ==================
+                    SVAR=CG*REAL(DENMAT(LMN1,LMN2))
+                    RHOL(:,LM3)=RHOL(:,LM3)+SVAR*PHI12(:)
+                  END IF
+                ENDDO
+              END IF
             ENDDO
           ENDDO
         ENDDO
@@ -892,14 +930,17 @@ STOP
           L=INT(SQRT(REAL(LM-1,KIND=8))+1.D-5)
           CALL RADIAL$DERIVE(GID,NR,RHO(:,LM,ISPIN),DFDR)
           CALL RADIAL$VERLETD2(GID,NR,RHO(:,LM,ISPIN),D2FDR2)
-          LAPRHO(:,LM,ISPIN)=D2FDR2(:)+2.D0/R(:)*DFDR(:)
+          LAPRHO(2:,LM,ISPIN)=D2FDR2(2:)+2.D0/R(2:)*DFDR(2:)
           IF(L.GT.0) THEN
             LAPRHO(2:,LM,ISPIN)=LAPRHO(2:,LM,ISPIN) &
      &                         -DBLE(L*(L+1))/R(2:)**2*RHO(2:,LM,ISPIN)
-!           == SAME R(1)-DIVIDE-BY-ZERO GUARD PATTERN USED FOR VRHO IN ==
-!           == AUGMENTATION_XC (BELOW, "CORRECT FOR DIVERGENCE AT THE ==
-!           == ORIGIN") ========================================================
+          END IF
+          IF(R(1).LT.1.D-5) THEN
             LAPRHO(1,LM,ISPIN)=LAPRHO(2,LM,ISPIN)
+          ELSE
+            LAPRHO(1,LM,ISPIN)=D2FDR2(1)+2.D0/R(1)*DFDR(1)
+            IF(L.GT.0) LAPRHO(1,LM,ISPIN)=LAPRHO(1,LM,ISPIN) &
+     &                         -DBLE(L*(L+1))/R(1)**2*RHO(1,LM,ISPIN)
           END IF
         ENDDO
       ENDDO
@@ -949,7 +990,7 @@ STOP
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
       SUBROUTINE AUGMENTATION_XC(GID,NR,LMRX,NDIMD,RHOIN,EXC,VXC)
-      USE AUGMENTATION_MODULE, ONLY: XCTAU,TXCEXACT
+      USE AUGMENTATION_MODULE, ONLY: XCTAU,XCVTAU,TXCEXACT
 !     **************************************************************************
 !     **                                                                      **
 !     **  CALCULATES THE EXCHANGE AND CORRELATION ENERGY                      **
@@ -1062,7 +1103,9 @@ STOP
 !     ==========================================================================
       CALL POTENTIAL$GETL4('TSCANDELOC',TTSCANDELOC)
       IF(TTSCANDELOC) THEN
-        CALL AUGMENTATION_XC_TSCANDELOC(GID,NR,LMRX,NDIMD,RHOIN,XCTAU,EXC,VXC)
+        IF(ALLOCATED(XCVTAU)) DEALLOCATE(XCVTAU)
+        ALLOCATE(XCVTAU(NR,LMRX,NDIMD))
+        CALL AUGMENTATION_XC_TSCANDELOC(GID,NR,LMRX,NDIMD,RHOIN,XCTAU,EXC,VXC,XCVTAU)
         CALL TRACE$POP
         RETURN
       END IF
@@ -1256,7 +1299,7 @@ STOP
             WORK2(:)=VGRHO(:,LM,ISPIN)*R(:)**2
             CALL RADIAL$DERIVE(GID,NR,WORK2,WORK1)
             WORK1(2:)=WORK1(2:)/R(2:)**2
-            WORK(1)=WORK(2)  ! AVOID DIVIDE BY ZERO
+            WORK1(1)=WORK1(2)  ! AVOID DIVIDE BY ZERO
 !           == ALTERNATIVES FINISHED
             VRHO(:,LM,ISPIN)=VRHO(:,LM,ISPIN)-WORK1(:)
           ENDDO
@@ -2370,7 +2413,7 @@ STOP
       END
 !
 !     ..................................................................
-      SUBROUTINE AUGMENTATION_ADJUSTVQLM(GID,NR,LMRX,PSRHO,RCSM,QLM,VQLM)
+      SUBROUTINE AUGMENTATION_ADJUSTVQLM(GID,NR,LMRX,PSRHO,RCSM,QLM,RHOB,VQLM)
 !     ******************************************************************
 !     **                                                              **
 !     **                                                              **
@@ -2382,6 +2425,7 @@ STOP
       INTEGER(4) ,INTENT(IN) :: LMRX
       REAL(8)    ,INTENT(IN) :: PSRHO(NR,LMRX) ! INCLUDES PSEUDO CORE DENSITY
       REAL(8)    ,INTENT(IN) :: QLM(LMRX)
+      REAL(8)    ,INTENT(IN) :: RHOB
       REAL(8)    ,INTENT(OUT):: VQLM(LMRX)
       REAL(8)                :: R(NR)
       REAL(8)                :: AUX(NR)
@@ -2389,10 +2433,12 @@ STOP
       REAL(8)                :: G(NR)
       REAL(8)                :: ALPHA   !1/RCSM
       REAL(8)                :: CL
-      REAL(8)                :: SVAR
+      REAL(8)                :: SVAR,PI,VBACK
       INTEGER(4)             :: L,M,LM
       INTEGER(4)             :: LX
 !     ******************************************************************
+      PI=4.D0*ATAN(1.D0)
+      VBACK=-2.D0*PI*RHOB/3.D0*SQRT(4.D0*PI)
       CALL RADIAL$R(GID,NR,R)
 !
 !     ==================================================================
@@ -2415,6 +2461,7 @@ STOP
           LM=LM+1
           RHO=PSRHO(:,LM)+QLM(LM)*G(:)
           CALL RADIAL$POISSON(GID,NR,L,RHO,AUX)
+          IF(L.EQ.0) AUX(:)=AUX(:)+VBACK*R(:)**2
           AUX(:)=AUX(:)*G(:)*R(:)**2
           CALL RADIAL$INTEGRAL(GID,NR,AUX,SVAR)
           VQLM(LM)=-SVAR
@@ -2483,6 +2530,7 @@ STOP
 !     **  THE ONE-CENTER POTENTIALS WITH THE PARTIAL WAVES            **
 !     **                                                              **
 !     ******************************************************************
+      USE SPHERICAL_MODULE, ONLY: GAUNTMAT,LMXX
       IMPLICIT NONE
       INTEGER(4),INTENT(IN) :: GID
       INTEGER(4),INTENT(IN) :: NR
@@ -2498,7 +2546,7 @@ STOP
       REAL(8)   ,INTENT(OUT):: DATH(LMNX,LMNX,NDIMD)
       INTEGER(4)            :: LMN1,LMN2
       INTEGER(4)            :: LN1,LN2
-      INTEGER(4)            :: LM1,LM2,LM3
+      INTEGER(4)            :: LM1,LM2,LM3,LMAXX
       INTEGER(4)            :: L1,L2
       INTEGER(4)            :: IM1,IM2
       INTEGER(4)            :: ISPIN
@@ -2507,21 +2555,24 @@ STOP
       REAL(8)               :: DWORK1(NR)
       REAL(8)               :: CG
       REAL(8)               :: SVAR
-      REAL(8)               :: R(NR)
+      REAL(8)               :: R(NR),R2(NR)
 !     ******************************************************************
       CALL RADIAL$R(GID,NR,R)
+      R2(:)=R(:)**2
+      LMAXX=LMXX
       DATH(:,:,:)=0.D0
       LMN1=0
       DO LN1=1,LNX
         L1=LOX(LN1)
         DO IM1=1,2*L1+1
           LMN1=LMN1+1
-          LMN2=0
           LM1=L1**2+IM1
+          LMN2=0
           DO LN2=1,LNX
             L2=LOX(LN2)
             DO IM2=1,2*L2+1
               LMN2=LMN2+1
+              IF(LMN2.LT.LMN1) CYCLE
               LM2=L2**2+IM2
 !     
 !             ==========================================================
@@ -2530,25 +2581,38 @@ STOP
 !             ==========================================================
               AEDMU(:,:)=0.D0
               PSDMU(:,:)=0.D0
-              DO LM3=1,LMRX
-                CALL CLEBSCH(LM1,LM2,LM3,CG)
-                IF(CG.NE.0.D0) THEN
-                  DO ISPIN=1,NDIMD
-                    AEDMU(:,ISPIN)=AEDMU(:,ISPIN)+CG*AEPOT(:,LM3,ISPIN)
-                    PSDMU(:,ISPIN)=PSDMU(:,ISPIN)+CG*PSPOT(:,LM3,ISPIN)
-                  ENDDO
-                END IF
-              ENDDO
+              IF(MAX(LM1,LM2,LMRX).LE.LMAXX) THEN
+                DO LM3=1,LMRX
+                  CG=GAUNTMAT(LM1,LM2,LM3)
+                  IF(CG.NE.0.D0) THEN
+                    DO ISPIN=1,NDIMD
+                      AEDMU(:,ISPIN)=AEDMU(:,ISPIN)+CG*AEPOT(:,LM3,ISPIN)
+                      PSDMU(:,ISPIN)=PSDMU(:,ISPIN)+CG*PSPOT(:,LM3,ISPIN)
+                    ENDDO
+                  END IF
+                ENDDO
+              ELSE
+                DO LM3=1,LMRX
+                  CALL CLEBSCH(LM1,LM2,LM3,CG)
+                  IF(CG.NE.0.D0) THEN
+                    DO ISPIN=1,NDIMD
+                      AEDMU(:,ISPIN)=AEDMU(:,ISPIN)+CG*AEPOT(:,LM3,ISPIN)
+                      PSDMU(:,ISPIN)=PSDMU(:,ISPIN)+CG*PSPOT(:,LM3,ISPIN)
+                    ENDDO
+                  END IF
+                ENDDO
+              END IF
 !     
 !             ==========================================================
-!             ==  PERFORM NOW THE INTEGRATION                         ==
+!             ==  PERFORM NOW THE INTEGRATION (SYMMETRIC IN LMN1,LMN2)==
 !             ==========================================================
               DO ISPIN=1,NDIMD
                 DWORK1(:)= &
      &               (AEDMU(:,ISPIN)*AEPHI(:,LN1)*AEPHI(:,LN2) &
-     &               -PSDMU(:,ISPIN)*PSPHI(:,LN1)*PSPHI(:,LN2))*R(:)**2
+     &               -PSDMU(:,ISPIN)*PSPHI(:,LN1)*PSPHI(:,LN2))*R2(:)
                 CALL RADIAL$INTEGRAL(GID,NR,DWORK1,SVAR)
-                DATH(LMN1,LMN2,ISPIN)=DATH(LMN1,LMN2,ISPIN)+SVAR
+                DATH(LMN1,LMN2,ISPIN)=SVAR
+                DATH(LMN2,LMN1,ISPIN)=SVAR
               ENDDO
             ENDDO
           ENDDO
@@ -2822,6 +2886,7 @@ END MODULE EXPERTNAL1CPOT_MODULE
 !     **************************************************************************
       DATH(:,:,:)=0.D0
       ETOT=0.D0
+      IF(NPOT.EQ.0) RETURN
 !
 !     ==========================================================================
 !     ==  SELECT POTENTIAL                                                    ==
@@ -2829,6 +2894,11 @@ END MODULE EXPERTNAL1CPOT_MODULE
 !     == DETERMINE ID OF THE ATOM TYPE (SPECIES)
       CALL ATOMLIST$INDEX(ATOM,IAT)
       CALL ATOMLIST$GETI4('ISPECIES',IAT,ISP)
+!$omp critical(vespaw_setup)
+      CALL SETUP$ISELECT(ISP)
+      CALL SETUP$GETCH('ID',SPECIES)
+      CALL SETUP$UNSELECT()
+!$omp end critical(vespaw_setup)
 !
       TACTIVE=.FALSE.
       DO IPOT=1,NPOT
@@ -2915,6 +2985,7 @@ END MODULE EXPERTNAL1CPOT_MODULE
 !       ========================================================================
         CALL ATOMLIST$INDEX(ATOM,IAT)
         CALL ATOMLIST$GETI4('ISPECIES',IAT,ISP)
+!$omp critical(vespaw_setup)
         CALL SETUP$ISELECT(ISP)
         CALL SETUP$GETI4('GID',GID)
         CALL SETUP$GETCH('ID',SPECIES)
@@ -2927,6 +2998,7 @@ END MODULE EXPERTNAL1CPOT_MODULE
         ALLOCATE(AEPHI(NR,LNX))
         CALL SETUP$GETR8A('AEPHI',NR*LNX,AEPHI)
         CALL SETUP$UNSELECT()
+!$omp end critical(vespaw_setup)
 !
 !       ========================================================================
 !       == SPECIFY SHAPE OF THE EXTERNAL POTENTIAL                            ==
@@ -4418,11 +4490,17 @@ END MODULE SCAN_C_MODULE
        DO IS=1,2
          AUX(:)=EG(:,IS)*R(:)**2
          CALL RADIAL$DERIVE(GID,NR,AUX,AUX2)
-         V(:,IS)=EN(:,IS)-AUX2(:)/R(:)**2
+         V(2:,IS)=EN(2:,IS)-AUX2(2:)/R(2:)**2
+         IF(R(1).GE.1.D-5) V(1,IS)=EN(1,IS)-AUX2(1)/R(1)**2
          CALL RADIAL$DERIVE(GID,NR,EL(:,IS),AUX)
          AUX(:)=AUX(:)*R(:)**2
          CALL RADIAL$DERIVE(GID,NR,AUX,AUX2)
-         V(:,IS)=(V(:,IS)+AUX2(:)/R(:)**2)*FOURPI*Y0
+         V(2:,IS)=(V(2:,IS)+AUX2(2:)/R(2:)**2)*FOURPI*Y0
+         IF(R(1).LT.1.D-5) THEN
+           V(1,IS)=V(2,IS)
+         ELSE
+           V(1,IS)=(V(1,IS)+AUX2(1)/R(1)**2)*FOURPI*Y0
+         END IF
        ENDDO
        VUP(:)=V(:,1)
        VDN(:)=V(:,2)
@@ -4491,8 +4569,7 @@ END MODULE SCAN_C_MODULE
 !**       AUGMENTATION_MODULE'S XCTAU DECLARATION FOR THE CONVENTION.  **
 !***********************************************************************
 !      .................................................................
-       SUBROUTINE AUGMENTATION_XC_TSCANDELOC(GID,NR,LMRX,NDIMD,RHOIN,TAUIN,EXC,VXC)
-       USE AUGMENTATION_MODULE, ONLY: XCVTAU
+       SUBROUTINE AUGMENTATION_XC_TSCANDELOC(GID,NR,LMRX,NDIMD,RHOIN,TAUIN,EXC,VXC,VTAU)
        IMPLICIT NONE
        INTEGER(4),INTENT(IN) :: GID
        INTEGER(4),INTENT(IN) :: NR
@@ -4502,6 +4579,7 @@ END MODULE SCAN_C_MODULE
        REAL(8)   ,INTENT(IN) :: TAUIN(NR,LMRX,NDIMD) ! RAW (NOT Y0-SCALED), SAME LM RANGE AS RHOIN
        REAL(8)   ,INTENT(OUT):: EXC
        REAL(8)   ,INTENT(OUT):: VXC(NR,LMRX,NDIMD)
+       REAL(8)   ,INTENT(OUT):: VTAU(NR,LMRX,NDIMD)
        LOGICAL(4)              :: TCORR
        REAL(8)                :: PI,Y0
        REAL(8)                :: R(NR)
@@ -4527,7 +4605,7 @@ END MODULE SCAN_C_MODULE
        VXC(:,:,:)=0.D0
        CALL RADIAL$R(GID,NR,R)
        CALL DFT$GETL4('CORRELATION',TCORR)
-       IF(ALLOCATED(XCVTAU)) DEALLOCATE(XCVTAU)
+       VTAU(:,:,:)=0.D0
 !
 !      =================================================================
 !      ==  NON-SPHERICAL (LM>1) PATH -- AUGMENTATION_SCAN_NSPH VIA     ==
@@ -4545,8 +4623,7 @@ END MODULE SCAN_C_MODULE
            TAU_UP(:,:)=TAUIN(:,:,1)
            CALL AUGMENTATION_SCAN_NSPH(GID,NR,LX,NTH,NPH,RHO_UP,TAU_UP,CUT &
      &                                 ,.FALSE.,EXC,VXC(:,:,1),VTAU_UP_A,VCUT)
-           ALLOCATE(XCVTAU(NR,LMRX,1))
-           XCVTAU(:,:,1)=VTAU_UP_A(:,:)
+           VTAU(:,:,1)=VTAU_UP_A(:,:)
          ELSE IF(NDIMD.EQ.2) THEN
            ALLOCATE(RHO_DN(NR,LMRX),TAU_DN(NR,LMRX))
            ALLOCATE(VXC_DN(NR,LMRX),VTAU_DN_A(NR,LMRX))
@@ -4562,9 +4639,8 @@ END MODULE SCAN_C_MODULE
            EXC=0.5D0*(EXC_UP+EXC_DN)
            VXC(:,:,1)=0.5D0*(VXC_UP(:,:)+VXC_DN(:,:))
            VXC(:,:,2)=0.5D0*(VXC_UP(:,:)-VXC_DN(:,:))
-           ALLOCATE(XCVTAU(NR,LMRX,2))
-           XCVTAU(:,:,1)=0.5D0*(VTAU_UP_A(:,:)+VTAU_DN_A(:,:))
-           XCVTAU(:,:,2)=0.5D0*(VTAU_UP_A(:,:)-VTAU_DN_A(:,:))
+           VTAU(:,:,1)=0.5D0*(VTAU_UP_A(:,:)+VTAU_DN_A(:,:))
+           VTAU(:,:,2)=0.5D0*(VTAU_UP_A(:,:)-VTAU_DN_A(:,:))
            DEALLOCATE(RHO_DN,TAU_DN,VXC_DN,VTAU_DN_A,VCUT_UP,VCUT_DN)
          ELSE
            CALL ERROR$MSG('TSCANDELOC ONE-CENTER RECONSTRUCTION SUPPORTS')
@@ -4573,7 +4649,7 @@ END MODULE SCAN_C_MODULE
            CALL ERROR$I4VAL('NDIMD',NDIMD)
            CALL ERROR$STOP('AUGMENTATION_XC_TSCANDELOC')
          END IF
-         IF(TCORR) CALL TSCANDELOC_ADDC(GID,NR,LMRX,NDIMD,RHOIN,TAUIN,EXC,VXC)
+         IF(TCORR) CALL TSCANDELOC_ADDC(GID,NR,LMRX,NDIMD,RHOIN,TAUIN,EXC,VXC,VTAU)
          DEALLOCATE(CUT,VCUT,RHO_UP,TAU_UP,VXC_UP,VTAU_UP_A)
          RETURN
        END IF
@@ -4583,28 +4659,30 @@ END MODULE SCAN_C_MODULE
 !      ==  IMPLEMENTATION, VIA AUGMENTATION_SCAN_POINTWISE.            ==
 !      =================================================================
        IF(NDIMD.EQ.1) THEN
+         ALLOCATE(CUT(NR)); CUT(:)=1.D0
          RHOT_UP(:)=RHOIN(:,1,1)*Y0
          TAUT_UP(:)=TAUIN(:,1,1)*Y0
-         CALL AUGMENTATION_SCAN_POINTWISE(GID,NR,RHOT_UP,TAUT_UP,.FALSE. &
+         CALL AUGMENTATION_SCAN_POINTWISE(GID,NR,RHOT_UP,TAUT_UP,CUT,.FALSE. &
      &                                    ,FXC,VXCLOC_UP,VTAU_UP)
+         DEALLOCATE(CUT)
          VXC(:,1,1)=VXCLOC_UP(:)
-         ALLOCATE(XCVTAU(NR,1,1))
-         XCVTAU(:,1,1)=VTAU_UP(:)
+         VTAU(:,1,1)=VTAU_UP(:)
        ELSE IF(NDIMD.EQ.2) THEN
+         ALLOCATE(CUT(NR)); CUT(:)=1.D0
          RHOT_UP(:)=(RHOIN(:,1,1)+RHOIN(:,1,2))*Y0   ! =2*RHO(SPIN UP)
          RHOT_DN(:)=(RHOIN(:,1,1)-RHOIN(:,1,2))*Y0   ! =2*RHO(SPIN DOWN)
          TAUT_UP(:)=(TAUIN(:,1,1)+TAUIN(:,1,2))*Y0
          TAUT_DN(:)=(TAUIN(:,1,1)-TAUIN(:,1,2))*Y0
-         CALL AUGMENTATION_SCAN_POINTWISE(GID,NR,RHOT_UP,TAUT_UP,.FALSE. &
+         CALL AUGMENTATION_SCAN_POINTWISE(GID,NR,RHOT_UP,TAUT_UP,CUT,.FALSE. &
      &                                    ,FXC_UP,VXCLOC_UP,VTAU_UP)
-         CALL AUGMENTATION_SCAN_POINTWISE(GID,NR,RHOT_DN,TAUT_DN,.FALSE. &
+         CALL AUGMENTATION_SCAN_POINTWISE(GID,NR,RHOT_DN,TAUT_DN,CUT,.FALSE. &
      &                                    ,FXC_DN,VXCLOC_DN,VTAU_DN)
+         DEALLOCATE(CUT)
          FXC(:)=0.5D0*(FXC_UP(:)+FXC_DN(:))
          VXC(:,1,1)=0.5D0*(VXCLOC_UP(:)+VXCLOC_DN(:))
          VXC(:,1,2)=0.5D0*(VXCLOC_UP(:)-VXCLOC_DN(:))
-         ALLOCATE(XCVTAU(NR,1,2))
-         XCVTAU(:,1,1)=0.5D0*(VTAU_UP(:)+VTAU_DN(:))
-         XCVTAU(:,1,2)=0.5D0*(VTAU_UP(:)-VTAU_DN(:))
+         VTAU(:,1,1)=0.5D0*(VTAU_UP(:)+VTAU_DN(:))
+         VTAU(:,1,2)=0.5D0*(VTAU_UP(:)-VTAU_DN(:))
        ELSE
          CALL ERROR$MSG('TSCANDELOC ONE-CENTER RECONSTRUCTION SUPPORTS')
          CALL ERROR$MSG('NDIMD=1 (SPIN-RESTRICTED) OR NDIMD=2 (COLLINEAR')
@@ -4614,24 +4692,24 @@ END MODULE SCAN_C_MODULE
        END IF
        WORK(:)=FXC(:)*R(:)**2
        CALL RADIAL$INTEGRAL(GID,NR,WORK,EXC)
-       IF(TCORR) CALL TSCANDELOC_ADDC(GID,NR,LMRX,NDIMD,RHOIN,TAUIN,EXC,VXC)
+       IF(TCORR) CALL TSCANDELOC_ADDC(GID,NR,LMRX,NDIMD,RHOIN,TAUIN,EXC,VXC,VTAU)
        RETURN
        END SUBROUTINE AUGMENTATION_XC_TSCANDELOC
 !
 !      .................................................................
-       SUBROUTINE TSCANDELOC_ADDC(GID,NR,LMRX,NDIMD,RHOIN,TAUIN,EXC,VXC)
+       SUBROUTINE TSCANDELOC_ADDC(GID,NR,LMRX,NDIMD,RHOIN,TAUIN,EXC,VXC,VTAU)
 !      *****************************************************************
 !      **  ADDS THE SPIN-POLARIZED SCAN CORRELATION (SCANC_ONECENTER)  **
 !      **  TO THE SPIN-SCALED ONE-CENTER EXCHANGE OF                  **
-!      **  AUGMENTATION_XC_TSCANDELOC: ENERGY, POTENTIAL AND XCVTAU.  **
+!      **  AUGMENTATION_XC_TSCANDELOC: ENERGY, POTENTIAL AND VTAU.    **
 !      *****************************************************************
-       USE AUGMENTATION_MODULE, ONLY: XCVTAU
        IMPLICIT NONE
        INTEGER(4),INTENT(IN)   :: GID,NR,LMRX,NDIMD
        REAL(8)   ,INTENT(IN)   :: RHOIN(NR,LMRX,NDIMD)
        REAL(8)   ,INTENT(IN)   :: TAUIN(NR,LMRX,NDIMD)
        REAL(8)   ,INTENT(INOUT):: EXC
        REAL(8)   ,INTENT(INOUT):: VXC(NR,LMRX,NDIMD)
+       REAL(8)   ,INTENT(INOUT):: VTAU(NR,LMRX,NDIMD)
        REAL(8)                 :: CUT(NR),VCUT(NR),EC
        REAL(8)                 :: VC(NR,LMRX,NDIMD),VTC(NR,LMRX,NDIMD)
 !      *****************************************************************
@@ -4639,7 +4717,7 @@ END MODULE SCAN_C_MODULE
        CALL SCANC_ONECENTER(GID,NR,LMRX,NDIMD,RHOIN,TAUIN,CUT,EC,VC,VTC,VCUT)
        EXC=EXC+EC
        VXC(:,:,:)=VXC(:,:,:)+VC(:,:,:)
-       XCVTAU(:,:,1)=XCVTAU(:,:,1)+VTC(:,:,1)
+       VTAU(:,:,1)=VTAU(:,:,1)+VTC(:,:,1)
        RETURN
        END SUBROUTINE TSCANDELOC_ADDC
 !
@@ -4723,12 +4801,18 @@ END MODULE SCAN_C_MODULE
 !      == V = W E_RHO - DIV(W DE/DGRAD) + LAP(W DE/DLAP) ==================
        A(:)=W(:)*2.D0*GRHOT(:)*EG2(:)*R(:)**2
        CALL RADIAL$DERIVE(GID,NR,A,AUX)
-       VXC(:)=W(:)*ERHO(:)-AUX(:)/R(:)**2
+       VXC(2:)=W(2:)*ERHO(2:)-AUX(2:)/R(2:)**2
+       IF(R(1).GE.1.D-5) VXC(1)=W(1)*ERHO(1)-AUX(1)/R(1)**2
        B(:)=W(:)*ELAP(:)
-       CALL RADIAL$DERIVE(GID,NR,B,AUX)
-       AUX(:)=AUX(:)*R(:)**2
+       CALL RADIAL$DERIVE(GID,NR,B,AUX2)
+       AUX(:)=AUX2(:)*R(:)**2
        CALL RADIAL$DERIVE(GID,NR,AUX,AUX2)
-       VXC(:)=VXC(:)+AUX2(:)/R(:)**2
+       VXC(2:)=VXC(2:)+AUX2(2:)/R(2:)**2
+       IF(R(1).LT.1.D-5) THEN
+         VXC(1)=VXC(2)
+       ELSE
+         VXC(1)=VXC(1)+AUX2(1)/R(1)**2
+       END IF
        VXC(:)=VXC(:)*FOURPI*Y0
        RETURN
        END SUBROUTINE AUGMENTATION_SCANL_POINTWISE
