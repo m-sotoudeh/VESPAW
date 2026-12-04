@@ -2292,19 +2292,36 @@ INTEGER(4) :: I,J
       REAL(8)   ,INTENT(IN) :: H(N,N)
       REAL(8)   ,INTENT(OUT):: E(N)
       REAL(8)   ,INTENT(OUT):: U(N,N)
-      REAL(8)               :: WORK(3*N)
+      REAL(8)   ,ALLOCATABLE :: WORK(:)
+      INTEGER(4),ALLOCATABLE :: IWORK(:)
+      REAL(8)               :: WORK_Q(1)
+      INTEGER(4)            :: IWORK_Q(1),LWORK,LIWORK
       INTEGER(4)            :: INFO
       LOGICAL   ,PARAMETER  :: TTEST=.FALSE.
       REAL(8)               :: DEV
       REAL(8)  ,ALLOCATABLE :: EMAT(:,:)
       INTEGER(4)            :: I
+      EXTERNAL DSYEVD
 !     ******************************************************************
 !
 !     ==================================================================
 !     == DIAGONALIZE                                                  ==
 !     ==================================================================
+      IF(N.LE.0) RETURN
+      IF(N.EQ.1) THEN
+        E(1)=H(1,1)
+        U(1,1)=1.D0
+        RETURN
+      END IF
       U=0.5D0*(H+TRANSPOSE(H))
-      CALL DSYEV('V','U',N,U,N,E,WORK,3*N,INFO )
+      LWORK=-1
+      LIWORK=-1
+      CALL DSYEVD('V','U',N,U,N,E,WORK_Q,LWORK,IWORK_Q,LIWORK,INFO)
+      LWORK=MAX(1,INT(WORK_Q(1)))
+      LIWORK=MAX(1,IWORK_Q(1))
+      ALLOCATE(WORK(LWORK),IWORK(LIWORK))
+      CALL DSYEVD('V','U',N,U,N,E,WORK,LWORK,IWORK,LIWORK,INFO)
+      DEALLOCATE(WORK,IWORK)
 !
 !     ==================================================================
 !     == CHECK ERROR CODE                                             ==
@@ -2372,48 +2389,74 @@ INTEGER(4) :: I,J
 !     **      CAN THUS CAN ACT AS EIGENVECTORS THEMSELVES             **
 !     **                                                              **
 !     ******************************************************************
+      USE VESPAW_GPU_MODULE, ONLY : VESPAW$GPU_ENABLED,VESPAW$GPU_ZHEEVD
       IMPLICIT NONE
       INTEGER(4),INTENT(IN) :: N
       COMPLEX(8),INTENT(IN) :: H(N,N)
       REAL(8)   ,INTENT(OUT):: E(N)
       COMPLEX(8),INTENT(OUT):: U(N,N)
-      INTEGER(4),PARAMETER  :: LWMAX=4000
-      COMPLEX(8)            :: CWORK(LWMAX)
-      REAL(8)               :: RWORK(3*N-2)
+      COMPLEX(8),ALLOCATABLE:: CWORK(:)
+      COMPLEX(8)            :: CWORK_Q(1)
+      REAL(8)   ,ALLOCATABLE:: RWORK(:),HR(:,:),DWORK(:)
+      INTEGER(4),ALLOCATABLE:: IWORK(:)
+      REAL(8)               :: RWORK_Q(1),DWORK_Q(1)
+      INTEGER(4)            :: IWORK_Q(1)
       INTEGER(4)            :: I
       LOGICAL   ,PARAMETER  :: TTEST=.FALSE.
       COMPLEX(8),ALLOCATABLE:: RES(:,:)
-      INTEGER(4)            :: LWORK
+      INTEGER(4)            :: LWORK,LRWORK,LIWORK
       INTEGER(4)            :: INFO
-      COMPLEX(8)            :: CH(N,N)
-      EXTERNAL ZHEEV
+      LOGICAL(4)            :: TGPUDONE
+      EXTERNAL ZHEEVD,DSYEVD
 !     ******************************************************************
+      IF(N.LE.0) RETURN
+      TGPUDONE=.FALSE.
+      IF(VESPAW$GPU_ENABLED()) THEN
+        CALL VESPAW$GPU_ZHEEVD(N,H,E,U,TGPUDONE)
+      END IF
 !     ==================================================================
 !     == DIAGONALIZE                                                  ==
 !     ==================================================================
-      IF(LWMAX.LT.2*N) THEN
-        CALL ERROR$MSG('HARDWIRED LIMIT LWMAX SMALLER THAN 2*N')
-        CALL ERROR$I4VAL('LWMAX',LWMAX)
-        CALL ERROR$I4VAL('2*N',2*N)
-        CALL ERROR$STOP('LIB_LAPACK_ZHEEV')
-      END IF
-      U=0.5D0*(H+TRANSPOSE(CONJG(H)))
-      LWORK=-1
-      CALL ZHEEV('V','L',N,U,N,E,CWORK,LWORK,RWORK,INFO) !LAPACK
-      LWORK=MIN(LWMAX,INT(CWORK(1)))
-      CALL ZHEEV('V','L',N,U,N,E,CWORK,LWORK,RWORK,INFO) !LAPACK
-!
-      IF(INFO.NE.0) THEN
-        IF(INFO.LT.0) THEN
-          CALL ERROR$MSG('I-TH ARGUMENT TO ZHEEV HAD AN ILLEGAL VALUE')
-          CALL ERROR$I4VAL('I',-INFO)
-          CALL ERROR$STOP('LIB_LAPACK_ZHEEV')
+      IF(.NOT.TGPUDONE) THEN
+        IF(MAXVAL(ABS(AIMAG(H))).EQ.0.D0) THEN
+          ALLOCATE(HR(N,N))
+          HR=0.5D0*(REAL(H,KIND=8)+TRANSPOSE(REAL(H,KIND=8)))
+          LWORK=-1
+          LIWORK=-1
+          CALL DSYEVD('V','L',N,HR,N,E,DWORK_Q,LWORK,IWORK_Q,LIWORK,INFO)
+          LWORK=MAX(1,INT(DWORK_Q(1)))
+          LIWORK=MAX(1,IWORK_Q(1))
+          ALLOCATE(DWORK(LWORK),IWORK(LIWORK))
+          CALL DSYEVD('V','L',N,HR,N,E,DWORK,LWORK,IWORK,LIWORK,INFO)
+          DEALLOCATE(DWORK,IWORK)
+          IF(INFO.EQ.0) U=CMPLX(HR,0.D0,KIND=8)
+          DEALLOCATE(HR)
         ELSE
-          CALL ERROR$MSG('THE ALGORITHM FAILED TO CONVERGE')
-          CALL ERROR$MSG('I OFF-DIAGONAL ELEMENTS OF AN INTERMEDIATE')
-          CALL ERROR$MSG('TRIDIAGONAL FORM DID NOT CONVERGE TO ZERO.')
-          CALL ERROR$I4VAL('I',INFO)
-          CALL ERROR$STOP('LIB_LAPACK_ZHEEV')
+          U=0.5D0*(H+TRANSPOSE(CONJG(H)))
+          LWORK=-1
+          LRWORK=-1
+          LIWORK=-1
+          CALL ZHEEVD('V','L',N,U,N,E,CWORK_Q,LWORK,RWORK_Q,LRWORK,IWORK_Q,LIWORK,INFO) !LAPACK
+          LWORK=MAX(1,INT(REAL(CWORK_Q(1),KIND=8)))
+          LRWORK=MAX(1,INT(RWORK_Q(1)))
+          LIWORK=MAX(1,IWORK_Q(1))
+          ALLOCATE(CWORK(LWORK),RWORK(LRWORK),IWORK(LIWORK))
+          CALL ZHEEVD('V','L',N,U,N,E,CWORK,LWORK,RWORK,LRWORK,IWORK,LIWORK,INFO) !LAPACK
+          DEALLOCATE(CWORK,RWORK,IWORK)
+        END IF
+!
+        IF(INFO.NE.0) THEN
+          IF(INFO.LT.0) THEN
+            CALL ERROR$MSG('I-TH ARGUMENT TO ZHEEV HAD AN ILLEGAL VALUE')
+            CALL ERROR$I4VAL('I',-INFO)
+            CALL ERROR$STOP('LIB_LAPACK_ZHEEV')
+          ELSE
+            CALL ERROR$MSG('THE ALGORITHM FAILED TO CONVERGE')
+            CALL ERROR$MSG('I OFF-DIAGONAL ELEMENTS OF AN INTERMEDIATE')
+            CALL ERROR$MSG('TRIDIAGONAL FORM DID NOT CONVERGE TO ZERO.')
+            CALL ERROR$I4VAL('I',INFO)
+            CALL ERROR$STOP('LIB_LAPACK_ZHEEV')
+          END IF
         END IF
       END IF
 !
@@ -2471,20 +2514,32 @@ INTEGER(4) :: I,J
       REAL(8)   ,INTENT(OUT):: E(N)
       REAL(8)   ,INTENT(OUT):: U(N,N)
       REAL(8)               :: B(N,N)      
-      REAL(8)               :: WORK(3*N)
+      REAL(8)   ,ALLOCATABLE:: WORK(:)
+      INTEGER(4),ALLOCATABLE:: IWORK(:)
+      REAL(8)               :: WORK_Q(1)
+      INTEGER(4)            :: IWORK_Q(1),LWORK,LIWORK
       INTEGER(4)            :: INFO
       LOGICAL   ,PARAMETER  :: TTEST=.FALSE.
       REAL(8)   ,ALLOCATABLE:: EMAT(:,:)
       REAL(8)               :: DEV
       INTEGER(4)            :: I
+      EXTERNAL DSYGVD
 !     ******************************************************************
 !
 !     ==================================================================
 !     == DIAGONALIZE                                                  ==
 !     ==================================================================
+      IF(N.LE.0) RETURN
       U=H
       B=S
-      CALL DSYGV(1,'V','U',N,U,N,B,N,E,WORK,3*N,INFO )
+      LWORK=-1
+      LIWORK=-1
+      CALL DSYGVD(1,'V','U',N,U,N,B,N,E,WORK_Q,LWORK,IWORK_Q,LIWORK,INFO)
+      LWORK=MAX(1,INT(WORK_Q(1)))
+      LIWORK=MAX(1,IWORK_Q(1))
+      ALLOCATE(WORK(LWORK),IWORK(LIWORK))
+      CALL DSYGVD(1,'V','U',N,U,N,B,N,E,WORK,LWORK,IWORK,LIWORK,INFO)
+      DEALLOCATE(WORK,IWORK)
 !
 !     ==================================================================
 !     == CHECK ERROR CODE                                             ==
@@ -2544,20 +2599,26 @@ INTEGER(4) :: I,J
 !     **             MATMUL(TRANSPOSE(VEC),MATMUL(S,VEC))=IDENTITY            **
 !     **                                                                      **
 !     **************************************************************************
+      USE VESPAW_GPU_MODULE, ONLY : VESPAW$GPU_ENABLED,VESPAW$GPU_ZHEGVD
       IMPLICIT NONE
       INTEGER(4),INTENT(IN) :: N
       COMPLEX(8),INTENT(IN) :: H(N,N)    ! HAMITON MATRIX
       COMPLEX(8),INTENT(IN) :: S(N,N)    ! OVERLAP MATRIX
       REAL(8)   ,INTENT(OUT):: E(N)      ! EIGENVALUES
       COMPLEX(8),INTENT(OUT):: VEC(N,N)  ! EIGENVECTORS
-      INTEGER               :: LDWORK
+      INTEGER               :: LDWORK,LWORK,LIWORK
       COMPLEX(8),ALLOCATABLE:: WORK(:)
       COMPLEX(8)            :: S1(N,N)
-      REAL(8)               :: RWORK(3*N-2)
+      REAL(8)   ,ALLOCATABLE:: HR(:,:),SR(:,:),DWORK(:)
+      INTEGER(4),ALLOCATABLE:: IWORK(:)
+      REAL(8)               :: RWORK(MAX(1,3*N-2)),DWORK_Q(1)
+      INTEGER(4)            :: IWORK_Q(1)
       INTEGER               :: INFO
       LOGICAL   ,PARAMETER  :: TTEST=.FALSE.
       REAL(8)               :: DEV
       INTEGER               :: I
+      LOGICAL(4)            :: TGPUDONE
+      EXTERNAL DSYGVD
 !     **************************************************************************
 !
 !     ==========================================================================
@@ -2578,45 +2639,69 @@ INTEGER(4) :: I,J
         END IF
       END IF
 !
+      TGPUDONE=.FALSE.
+      IF(VESPAW$GPU_ENABLED()) THEN
+        CALL VESPAW$GPU_ZHEGVD(N,H,S,E,VEC,TGPUDONE)
+      END IF
+!
 !     ==========================================================================
 !     == CALL LAPACK ROUTINE                                                 ==
 !     ==========================================================================
-      ! LAPACK ROUTINE OVERWRITES HAMILTONIAN WITH EIGENVECTORS
-      VEC=0.5D0*(H+TRANSPOSE(CONJG(H)))  
-      S1=S
-      !DO WORKSPACE QUERY
-      ALLOCATE(WORK(1))
-      LDWORK=-1
-      CALL ZHEGV(1,'V','U',N,VEC,N,S1,N,E,WORK,LDWORK,RWORK,INFO)
-      LDWORK=int(WORK(1))
-      DEALLOCATE(WORK)
-      ALLOCATE(WORK(LDWORK)) 
-      CALL ZHEGV(1,'V','U',N,VEC,N,S1,N,E,WORK,LDWORK,RWORK,INFO)
-!
-!     ==========================================================================
-!     == ERROR MESSAGES                                                       ==
-!     ==========================================================================
-      IF(INFO.NE.0) THEN
-        CALL ERROR$MSG('FAILURE SOLVING THE COMPLEX GENERALIZED')
-        CALL ERROR$MSG('EIGENVALUE PROBLEM A*X=(LAMBDA)*B*X USING ZHEGV:')
-        IF(INFO.LT.0) THEN
-          CALL ERROR$MSG('ITH ARGUMENT OF ZHGEV HAS ILLEGAL VALUE')
-          CALL ERROR$I4VAL('I',-INFO)
-        ELSE IF(INFO.GT.N) THEN
-          CALL ERROR$MSG('THE LEADING MINOR OF ORDER I OF B IS NOT POSITIVE')
-          CALL ERROR$MSG('DEFINITE. THE FACTORIZATION OF B COULD NOT BE')
-          CALL ERROR$MSG('COMPLETED AND NO EIGENVALUES OR EIGENVECTORS ')
-          CALL ERROR$MSG('WERE COMPUTED.')
-          CALL ERROR$I4VAL('I',INFO-N)
-        ELSE   !(0.LT.INFO.LE.N)
-          CALL ERROR$MSG('ZHEEV FAILED  TO  CONVERGE')
-          CALL ERROR$MSG('I OFF-DIAGONAL ELEMENTS OF AN INTERMEDIATE') 
-          CALL ERROR$MSG('TRIDIAGONAL FORM DID NOT CONVERGE TO ZERO')
-          CALL ERROR$I4VAL('I',INFO)
+      IF(.NOT.TGPUDONE) THEN
+        IF(MAXVAL(ABS(AIMAG(H))).EQ.0.D0.AND.MAXVAL(ABS(AIMAG(S))).EQ.0.D0) THEN
+          ALLOCATE(HR(N,N),SR(N,N))
+          HR=0.5D0*(REAL(H,KIND=8)+TRANSPOSE(REAL(H,KIND=8)))
+          SR=0.5D0*(REAL(S,KIND=8)+TRANSPOSE(REAL(S,KIND=8)))
+          LWORK=-1
+          LIWORK=-1
+          CALL DSYGVD(1,'V','U',N,HR,N,SR,N,E,DWORK_Q,LWORK,IWORK_Q,LIWORK,INFO)
+          LWORK=MAX(1,INT(DWORK_Q(1)))
+          LIWORK=MAX(1,IWORK_Q(1))
+          ALLOCATE(DWORK(LWORK),IWORK(LIWORK))
+          CALL DSYGVD(1,'V','U',N,HR,N,SR,N,E,DWORK,LWORK,IWORK,LIWORK,INFO)
+          DEALLOCATE(DWORK,IWORK)
+          IF(INFO.EQ.0) VEC=CMPLX(HR,0.D0,KIND=8)
+          DEALLOCATE(HR,SR)
+        ELSE
+          ! LAPACK ROUTINE OVERWRITES HAMILTONIAN WITH EIGENVECTORS
+          VEC=0.5D0*(H+TRANSPOSE(CONJG(H)))  
+          S1=S
+          !DO WORKSPACE QUERY
+          ALLOCATE(WORK(1))
+          LDWORK=-1
+          CALL ZHEGV(1,'V','U',N,VEC,N,S1,N,E,WORK,LDWORK,RWORK,INFO)
+          LDWORK=int(WORK(1))
+          DEALLOCATE(WORK)
+          ALLOCATE(WORK(LDWORK)) 
+          CALL ZHEGV(1,'V','U',N,VEC,N,S1,N,E,WORK,LDWORK,RWORK,INFO)
+          DEALLOCATE(WORK)
         END IF
-        CALL ERROR$I4VAL('N',N)
-        CALL ERROR$I4VAL('INFO',INFO)
-        CALL ERROR$STOP('LIB_LAPACK_ZHEGV')
+!
+!       ========================================================================
+!       == ERROR MESSAGES                                                     ==
+!       ========================================================================
+        IF(INFO.NE.0) THEN
+          CALL ERROR$MSG('FAILURE SOLVING THE COMPLEX GENERALIZED')
+          CALL ERROR$MSG('EIGENVALUE PROBLEM A*X=(LAMBDA)*B*X USING ZHEGV:')
+          IF(INFO.LT.0) THEN
+            CALL ERROR$MSG('ITH ARGUMENT OF ZHGEV HAS ILLEGAL VALUE')
+            CALL ERROR$I4VAL('I',-INFO)
+          ELSE IF(INFO.GT.N) THEN
+            CALL ERROR$MSG('THE LEADING MINOR OF ORDER I OF B IS NOT POSITIVE')
+            CALL ERROR$MSG('DEFINITE. THE FACTORIZATION OF B COULD NOT BE')
+            CALL ERROR$MSG('COMPLETED AND NO EIGENVALUES OR EIGENVECTORS ')
+            CALL ERROR$MSG('WERE COMPUTED.')
+            CALL ERROR$I4VAL('I',INFO-N)
+          ELSE   !(0.LT.INFO.LE.N)
+            CALL ERROR$MSG('ZHEEV FAILED  TO  CONVERGE')
+            CALL ERROR$MSG('I OFF-DIAGONAL ELEMENTS OF AN INTERMEDIATE') 
+            CALL ERROR$MSG('TRIDIAGONAL FORM DID NOT CONVERGE TO ZERO')
+            CALL ERROR$I4VAL('I',INFO)
+          END IF
+          CALL ERROR$I4VAL('N',N)
+          CALL ERROR$I4VAL('INFO',INFO)
+          CALL ERROR$STOP('LIB_LAPACK_ZHEGV')
+        END IF
       END IF
 !
 !     ========================================================================
@@ -2657,6 +2742,7 @@ INTEGER(4) :: I,J
 !     **             MATMUL(TRANSPOSE(VEC),MATMUL(S,VEC))=IDENTITY       **
 !     **                                                                 **
 !     *********************************************************************
+      USE VESPAW_GPU_MODULE, ONLY : VESPAW$GPU_ENABLED,VESPAW$GPU_ZHEGVD
       IMPLICIT NONE
       INTEGER(4),INTENT(IN)        :: N
       COMPLEX(8),INTENT(IN)        :: H(N,N)    ! HAMITON MATRIX
@@ -2669,9 +2755,13 @@ INTEGER(4) :: I,J
       INTEGER                      :: I
       INTEGER(4)                   :: LWORK,LRWORK,LIWORK,INFO
       COMPLEX(8),ALLOCATABLE       :: WORK(:)
-      REAL(8)   ,ALLOCATABLE       :: RWORK(:)
+      REAL(8)   ,ALLOCATABLE       :: RWORK(:),HR(:,:),SR(:,:),DWORK(:)
       INTEGER(4),ALLOCATABLE       :: IWORK(:)
+      REAL(8)                      :: DWORK_Q(1)
+      INTEGER(4)                   :: IWORK_Q(1)
       CHARACTER(1)                 :: JOBZ
+      LOGICAL(4)                   :: TGPUDONE
+      EXTERNAL DSYGVD,ZHEGVD
 !     *********************************************************************
 !
 !     ========================================================================
@@ -2692,60 +2782,88 @@ INTEGER(4) :: I,J
         END IF
       END IF
 !
+      TGPUDONE=.FALSE.
+      IF(VESPAW$GPU_ENABLED()) THEN
+        CALL VESPAW$GPU_ZHEGVD(N,H,S,E,VEC,TGPUDONE)
+      END IF
+!
 !     ========================================================================
 !     == CALL LAPACK ROUTINE                                                ==
 !     ========================================================================
-      JOBZ='V' !COMPUTE EIGENVALUES AND EIGENVECTORS
+      IF(.NOT.TGPUDONE) THEN
+        IF(MAXVAL(ABS(AIMAG(H))).EQ.0.D0.AND.MAXVAL(ABS(AIMAG(S))).EQ.0.D0) THEN
+          ALLOCATE(HR(N,N),SR(N,N))
+          HR=0.5D0*(REAL(H,KIND=8)+TRANSPOSE(REAL(H,KIND=8)))
+          SR=0.5D0*(REAL(S,KIND=8)+TRANSPOSE(REAL(S,KIND=8)))
+          LWORK=-1
+          LIWORK=-1
+          CALL DSYGVD(1,'V','U',N,HR,N,SR,N,E,DWORK_Q,LWORK,IWORK_Q,LIWORK,INFO)
+          LWORK=MAX(1,INT(DWORK_Q(1)))
+          LIWORK=MAX(1,IWORK_Q(1))
+          ALLOCATE(DWORK(LWORK),IWORK(LIWORK))
+          CALL DSYGVD(1,'V','U',N,HR,N,SR,N,E,DWORK,LWORK,IWORK,LIWORK,INFO)
+          DEALLOCATE(DWORK,IWORK)
+          IF(INFO.EQ.0) VEC=CMPLX(HR,0.D0,KIND=8)
+          DEALLOCATE(HR,SR)
+          IF(INFO.NE.0)THEN
+            CALL ERROR$MSG('DSYGVD FAILED')
+            CALL ERROR$I4VAL('INFO',INFO)
+            CALL ERROR$STOP('LAPACK_ZHEGVD')
+          ENDIF
+        ELSE
+          JOBZ='V' !COMPUTE EIGENVALUES AND EIGENVECTORS
 
-      ! LAPACK ROUTINE OVERWRITES HAMILTONIAN WITH EIGENVECTORS
-      !VEC=0.5D0*(H+TRANSPOSE(CONJG(H)))  
-      VEC=H
-      S1=S
-      !DO WORKSPACE QUERY
-      LWORK=-1
-      LRWORK=-1
-      LIWORK=-1
-      ALLOCATE(WORK(1))
-      ALLOCATE(RWORK(1))
-      ALLOCATE(IWORK(1))
-      
-      CALL ZHEGVD(1,JOBZ,'U',N,VEC,N,S1,N,E,WORK,LWORK,RWORK,&
-     &        LRWORK,IWORK,LIWORK,INFO)
-      IF(INFO.NE.0)THEN
-        CALL ERROR$MSG('ZHEGVD WORKSPACE QUERY FAILED')
-        CALL ERROR$I4VAL('INFO',INFO)
-        CALL ERROR$STOP('LAPACK_ZHEGVD')
-      ENDIF
-      LWORK=INT(WORK(1))
-      LRWORK=INT(RWORK(1))
-      LIWORK=INT(IWORK(1))
-      DEALLOCATE(WORK)
-      DEALLOCATE(RWORK)
-      DEALLOCATE(IWORK)
-      ALLOCATE(WORK(LWORK)) 
-      ALLOCATE(RWORK(LRWORK)) 
-      ALLOCATE(IWORK(LIWORK)) 
-      CALL ZHEGVD(1,JOBZ,'U',N,VEC,N,S1,N,E,WORK,LWORK,RWORK,&
-     &               LRWORK,IWORK,LIWORK,INFO)
-      DEALLOCATE(WORK)
-      DEALLOCATE(RWORK)
-      DEALLOCATE(IWORK)
+          ! LAPACK ROUTINE OVERWRITES HAMILTONIAN WITH EIGENVECTORS
+          !VEC=0.5D0*(H+TRANSPOSE(CONJG(H)))  
+          VEC=H
+          S1=S
+          !DO WORKSPACE QUERY
+          LWORK=-1
+          LRWORK=-1
+          LIWORK=-1
+          ALLOCATE(WORK(1))
+          ALLOCATE(RWORK(1))
+          ALLOCATE(IWORK(1))
+          
+          CALL ZHEGVD(1,JOBZ,'U',N,VEC,N,S1,N,E,WORK,LWORK,RWORK,&
+     &          LRWORK,IWORK,LIWORK,INFO)
+          IF(INFO.NE.0)THEN
+            CALL ERROR$MSG('ZHEGVD WORKSPACE QUERY FAILED')
+            CALL ERROR$I4VAL('INFO',INFO)
+            CALL ERROR$STOP('LAPACK_ZHEGVD')
+          ENDIF
+          LWORK=INT(WORK(1))
+          LRWORK=INT(RWORK(1))
+          LIWORK=INT(IWORK(1))
+          DEALLOCATE(WORK)
+          DEALLOCATE(RWORK)
+          DEALLOCATE(IWORK)
+          ALLOCATE(WORK(LWORK)) 
+          ALLOCATE(RWORK(LRWORK)) 
+          ALLOCATE(IWORK(LIWORK)) 
+          CALL ZHEGVD(1,JOBZ,'U',N,VEC,N,S1,N,E,WORK,LWORK,RWORK,&
+     &                 LRWORK,IWORK,LIWORK,INFO)
+          DEALLOCATE(WORK)
+          DEALLOCATE(RWORK)
+          DEALLOCATE(IWORK)
 
-      IF(INFO.NE.0)THEN
-        CALL ERROR$MSG('ZHEGVD FAILED')
-        CALL ERROR$I4VAL('INFO',INFO)
-        CALL ERROR$STOP('LAPACK_ZHEGVD')
-      ENDIF
-      
+          IF(INFO.NE.0)THEN
+            CALL ERROR$MSG('ZHEGVD FAILED')
+            CALL ERROR$I4VAL('INFO',INFO)
+            CALL ERROR$STOP('LAPACK_ZHEGVD')
+          ENDIF
+        END IF
+        
 
-      IF(INFO.LT.0) THEN
-        CALL ERROR$MSG('ITH ARGUMENT OF ZHGEVD HAS ILLEGAL VALUE')
-        CALL ERROR$I4VAL('I',-INFO)
-        CALL ERROR$STOP('LIB_LAPACK_ZHEGVD')
-      ELSE IF(INFO.GT.0) THEN
-        CALL ERROR$MSG('FAILED')
-        CALL ERROR$I4VAL('INFO',INFO)
-        CALL ERROR$STOP('LIB_LAPACK_ZHEGVD')
+        IF(INFO.LT.0) THEN
+          CALL ERROR$MSG('ITH ARGUMENT OF ZHGEVD HAS ILLEGAL VALUE')
+          CALL ERROR$I4VAL('I',-INFO)
+          CALL ERROR$STOP('LIB_LAPACK_ZHEGVD')
+        ELSE IF(INFO.GT.0) THEN
+          CALL ERROR$MSG('FAILED')
+          CALL ERROR$I4VAL('INFO',INFO)
+          CALL ERROR$STOP('LIB_LAPACK_ZHEGVD')
+        END IF
       END IF
 !
 !     ========================================================================
@@ -2814,6 +2932,7 @@ INTEGER(4) :: I,J
 !     ******************************************************************
 !     **  MATRIX MULTPLICATION   A*B=C                                **
 !     ******************************************************************
+      USE VESPAW_GPU_MODULE, ONLY : VESPAW$GPU_ENABLED,VESPAW$GPU_ZGEMM
       IMPLICIT NONE
       INTEGER(4),INTENT(IN) :: N
       INTEGER(4),INTENT(IN) :: M
@@ -2824,13 +2943,17 @@ INTEGER(4) :: I,J
       CHARACTER(8),PARAMETER:: LIB='ESSL'
       COMPLEX(8)  ,PARAMETER:: ONE=(1.D0,0.D0)
       COMPLEX(8)  ,PARAMETER:: ZERO=(0.D0,0.D0)
+      LOGICAL(4)            :: TGPUDONE
 !     ******************************************************************
+      IF(VESPAW$GPU_ENABLED()) THEN
+        CALL VESPAW$GPU_ZGEMM('N','N',N,L,M,ONE,A,N,B,M,ZERO,C,N,TGPUDONE)
+        IF(TGPUDONE) RETURN
+      END IF
 #IF DEFINED(CPPVAR_BLAS_ESSL)
       CALL ZGEMUL(A,N,'N',B,M,'N',C,N,N,M,L)
 !#ELIF DEFINED(CPPVAR_BLAS_ATLAS)
 !      CALL ZGEMM('N','N',N,L,M,ONE,A,N,B,M,ZERO,C,N)
 #ELSE
-      C(:,:)=(0.D0,0.D0)
       CALL ZGEMM('N','N',N,L,M,ONE,A,N,B,M,ZERO,C,N)
 #ENDIF
       RETURN
@@ -2845,6 +2968,7 @@ INTEGER(4) :: I,J
 !     **  C=C+MATMUL(A,B)                                             **
 !     **  FOR TID=.TRUE., A AND C MAY USE IDENTICAL STORAGE           **
 !     ******************************************************************
+      USE VESPAW_GPU_MODULE, ONLY : VESPAW$GPU_ENABLED,VESPAW$GPU_ZGEMM
       IMPLICIT NONE
       LOGICAL(4),INTENT(IN)   :: TID
       INTEGER(4),INTENT(IN)   :: N
@@ -2856,7 +2980,13 @@ INTEGER(4) :: I,J
       COMPLEX(8)              :: SUM
       COMPLEX(8),ALLOCATABLE  :: WORK(:,:)
       INTEGER(4)              :: I,J,K
+      COMPLEX(8),PARAMETER    :: ONE=(1.D0,0.D0)
+      LOGICAL(4)              :: TGPUDONE
 !     ******************************************************************
+      IF(VESPAW$GPU_ENABLED()) THEN
+        CALL VESPAW$GPU_ZGEMM('N','N',N,L,M,ONE,A,N,B,M,ONE,C,N,TGPUDONE)
+        IF(TGPUDONE) RETURN
+      END IF
       IF(TID) THEN
         ALLOCATE(WORK(N,M))
         WORK=A
@@ -2916,7 +3046,6 @@ INTEGER(4) :: I,J
       CALL ZGEMUL(PSI1,LEN1,'N',PSI2,LEN2,'C',OPERATOR,LEN1,LEN1,N,LEN2)
 #ELSE 
 !     == OPERATOR=MATMUL(PSI1,TRANSPOSE(PSI2))
-      OPERATOR(:,:)=(0.D0,0.D0)
       CALL ZGEMM('N','C',LEN1,LEN2,N,(1.D0,0.D0) &
      &          ,PSI1(:,:),LEN1,PSI2(:,:),LEN2,(0.D0,0.D0),OPERATOR,LEN1)
 #ENDIF
@@ -2990,7 +3119,6 @@ INTEGER(4) :: I,J
         CALL ERROR$MSG('PSI2 AND PSI1 DIFFER FOR TID=.TRUE.')
         CALL ERROR$STOP('LIB$SCALARPRODUCTC8')
       END IF
-      OVERLAP(:,:)=(0.D0,0.D0)
       IF(TID) THEN
 !       == ATTENTION: SCALAR FACTORS ARE SUPPOSED TO BE REAL AS THEY ARE
         CALL ZHERK('U','C',N1,LEN,1.D0,PSI1,LEN,0.D0,OVERLAP,N1)
@@ -3001,6 +3129,7 @@ INTEGER(4) :: I,J
         ENDDO
       ELSE
 #IF DEFINED(CPPVAR_BLAS_ESSL)
+        OVERLAP(:,:)=(0.D0,0.D0)
         CALL ZGEMUL(PSI1,LEN,'C',PSI2,LEN,'N',OVERLAP,N1,N1,LEN,N2)
 #ELSE 
         CALL ZGEMM('C','N',N1,N2,LEN,(1.D0,0.D0),PSI1,LEN,PSI2,LEN &
@@ -3171,6 +3300,7 @@ INTEGER(4) :: I,J
 !     **      FFTW IS NOT AVAILABLE                                           **
 !     **                                                                      **
 !     **************************************************************************
+      USE VESPAW_GPU_MODULE, ONLY : VESPAW$GPU_ENABLED,VESPAW$GPU_FFT_1D
       IMPLICIT NONE
       CHARACTER(*),INTENT(IN) :: DIR !'GTOR' OR 'RTOG'
       INTEGER(4)  ,INTENT(IN) :: LEN
@@ -3179,7 +3309,14 @@ INTEGER(4) :: I,J
 !     == FFTW_DESTROY_INPUT, SO X MAY BE OVERWRITTEN DURING THE TRANSFORM ==
       COMPLEX(8)  ,INTENT(INOUT) :: X(LEN,NFFT)
       COMPLEX(8)  ,INTENT(OUT):: Y(LEN,NFFT)
+      LOGICAL(4)              :: TGPUDONE
 !     **************************************************************************
+#IF DEFINED(CPPVAR_GPU_CUDA)
+      IF(VESPAW$GPU_ENABLED()) THEN
+        CALL VESPAW$GPU_FFT_1D(DIR,LEN,NFFT,X,Y,TGPUDONE)
+        IF(TGPUDONE) RETURN
+      END IF
+#ENDIF
 #IF DEFINED(CPPVAR_FFT_CUFFT)
 !     == LIB_CUFFT's X/Y DUMMIES CARRY THE TARGET ATTRIBUTE (NEEDED FOR
 !     == C_LOC), WHICH REQUIRES AN EXPLICIT INTERFACE AT THE CALL SITE.
@@ -3214,6 +3351,53 @@ INTEGER(4) :: I,J
       END
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE LIB$FFTC8_SLABS(DIR,LEN,NSLAB,NR1L,STRIDE_R1 &
+     &                          ,NFFT,STRIDE_FFT,IOFF,X)
+!     **************************************************************************
+!     **  IN-PLACE STRIDED 1-D FFT OVER (NSLAB, NR1L, NFFT) SLABS:            **
+!     **  FOR EACH IFFT=1..NFFT AND IR1L=1..NR1L, TRANSFORMS NSLAB CONTIGUOUS **
+!     **  VECTORS OF LENGTH LEN STARTING AT 1-BASED ELEMENT                   **
+!     **    IOFF + (IFFT-1)*STRIDE_FFT + (IR1L-1)*STRIDE_R1 + 1.              **
+!     **  AVOIDS THOUSANDS OF PER-SLAB LIB$FFTC8 CALLS, ALLOCATIONS, AND      **
+!     **  STRING/PLAN LOOKUPS WHILE REUSING THE CACHED 1-D PLAN.              **
+!     **************************************************************************
+      USE VESPAW_GPU_MODULE, ONLY : VESPAW$GPU_ENABLED,VESPAW$GPU_FFT_SLABS
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN)    :: DIR
+      INTEGER(4)  ,INTENT(IN)    :: LEN
+      INTEGER(4)  ,INTENT(IN)    :: NSLAB
+      INTEGER(4)  ,INTENT(IN)    :: NR1L
+      INTEGER(4)  ,INTENT(IN)    :: STRIDE_R1
+      INTEGER(4)  ,INTENT(IN)    :: NFFT
+      INTEGER(4)  ,INTENT(IN)    :: STRIDE_FFT
+      INTEGER(4)  ,INTENT(IN)    :: IOFF
+      COMPLEX(8)  ,INTENT(INOUT) :: X(*)
+      INTEGER(4)                 :: IFFT,IR1L,BASE
+      LOGICAL(4)                 :: TGPUDONE
+!     **************************************************************************
+      IF(LEN.LE.0.OR.NSLAB.LE.0.OR.NR1L.LE.0.OR.NFFT.LE.0) RETURN
+#IF DEFINED(CPPVAR_GPU_CUDA)
+      IF(VESPAW$GPU_ENABLED()) THEN
+        CALL VESPAW$GPU_FFT_SLABS(DIR,LEN,NSLAB,NR1L,STRIDE_R1 &
+     &                           ,NFFT,STRIDE_FFT,IOFF,X,TGPUDONE)
+        IF(TGPUDONE) RETURN
+      END IF
+#ENDIF
+#IF DEFINED(CPPVAR_FFT_FFTW3)
+      CALL LIB_FFTW3_SLABS(DIR,LEN,NSLAB,NR1L,STRIDE_R1 &
+     &                    ,NFFT,STRIDE_FFT,IOFF,X)
+#ELSE
+      DO IFFT=1,NFFT
+        DO IR1L=1,NR1L
+          BASE=IOFF+(IFFT-1)*STRIDE_FFT+(IR1L-1)*STRIDE_R1
+          CALL LIB$FFTC8(DIR,LEN,NSLAB,X(BASE+1),X(BASE+1))
+        END DO
+      END DO
+#ENDIF
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
       SUBROUTINE LIB$3DFFTC8(DIR,N1,N2,N3,X,Y)
 !     **************************************************************************
 !     **  3-D FFT                                                             **
@@ -3223,12 +3407,20 @@ INTEGER(4) :: I,J
 !     **    USES THE 3D FFTW ROUTINES                                         **
 !     **                                        CLEMENS FOERST, 2001          **
 !     **************************************************************************
+      USE VESPAW_GPU_MODULE, ONLY : VESPAW$GPU_ENABLED,VESPAW$GPU_FFT_3D
       IMPLICIT NONE
       CHARACTER(4)            :: DIR !'GTOR' OR 'RTOG'
       INTEGER(4)              :: N1,N2,N3
       COMPLEX(8)              :: X(N1,N2,N3)
       COMPLEX(8)              :: Y(N1,N2,N3)
+      LOGICAL(4)              :: TGPUDONE
 !     **************************************************************************
+#IF DEFINED(CPPVAR_GPU_CUDA)
+      IF(VESPAW$GPU_ENABLED()) THEN
+        CALL VESPAW$GPU_FFT_3D(DIR,N1,N2,N3,1,X,Y,TGPUDONE)
+        IF(TGPUDONE) RETURN
+      END IF
+#ENDIF
 #IF DEFINED(CPPVAR_FFT_CUFFT)
 !     == LIB_3DFFTCUFFT's X/Y DUMMIES CARRY THE TARGET ATTRIBUTE (NEEDED FOR
 !     == C_LOC), WHICH REQUIRES AN EXPLICIT INTERFACE AT THE CALL SITE.
@@ -3625,6 +3817,81 @@ INTEGER(4) :: I,J
 !**               HTTP://WWW.FFTW.ORG/                                        **
 !*******************************************************************************
 !     ..........................................................................
+      MODULE LIB_FFTW3_CACHE_MODULE
+      USE, INTRINSIC :: ISO_C_BINDING
+      IMPLICIT NONE
+      INTEGER(4),PARAMETER :: NPX=32
+      INTEGER(4),SAVE      :: NP=0
+      INTEGER(4),SAVE      :: PLANS1(NPX)=0
+      TYPE(C_PTR),SAVE     :: PLANS2(NPX)
+      CHARACTER(4),SAVE    :: DIRSAVE=''
+      INTEGER(4),SAVE      :: LENSAVE=0
+      INTEGER,SAVE         :: ISIGNSAVE=0
+      TYPE(C_PTR),SAVE     :: PLANSAVE
+      END MODULE LIB_FFTW3_CACHE_MODULE
+!
+!     ..........................................................................
+      SUBROUTINE LIB_FFTW3_GETPLAN(DIR,LEN,PLAN,ISIGN)
+!     **************************************************************************
+!     **  SHARED 1-D FFTW3 PLAN CACHE FOR LIB_FFTW3 AND LIB_FFTW3_SLABS.      **
+!     **************************************************************************
+      USE, INTRINSIC :: ISO_C_BINDING
+      USE LIB_FFTW3_CACHE_MODULE
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN)  :: DIR
+      INTEGER(4)  ,INTENT(IN)  :: LEN
+      TYPE(C_PTR) ,INTENT(OUT) :: PLAN
+      INTEGER     ,INTENT(OUT) :: ISIGN
+      COMPLEX(8)               :: XDUMMY(LEN),YDUMMY(LEN)
+      LOGICAL                  :: DEF
+      INTEGER(4)               :: I
+      INCLUDE 'FFTW3.F03'
+!     **************************************************************************
+      IF(DIR.EQ.DIRSAVE.AND.LEN.EQ.LENSAVE) THEN
+        PLAN=PLANSAVE
+        ISIGN=ISIGNSAVE
+        RETURN
+      END IF
+      IF (DIR.EQ.'GTOR') THEN
+        ISIGN=1
+      ELSE IF (DIR.EQ.'RTOG') THEN
+        ISIGN=-1
+      ELSE
+        CALL ERROR$MSG('DIRECTION ID NOT RECOGNIZED')
+        CALL ERROR$MSG('DIR MUST BE "GTOR" OR "RTOG"')
+        CALL ERROR$CHVAL('DIR',TRIM(DIR))
+        CALL ERROR$STOP('LIB_FFTW3')
+      END IF
+      DEF=.FALSE.
+      DO I=1,NP
+        IF((LEN*ISIGN).EQ.PLANS1(I)) THEN
+          DEF=.TRUE.
+          PLAN=PLANS2(I)
+          EXIT
+        END IF
+      END DO
+      IF(.NOT.DEF) THEN
+        WRITE(*,*) 'LIB_FFTW: CREATE PLAN FOR: ',TRIM(DIR),ISIGN,LEN,NP
+        NP=NP+1
+        IF(NP.GT.NPX) NP=NPX
+        IF(DIR.EQ.'RTOG') THEN
+          PLANS2(NP)=FFTW_PLAN_DFT_1D(LEN,XDUMMY,YDUMMY,FFTW_FORWARD, &
+     &       IOR(FFTW_DESTROY_INPUT,IOR(FFTW_MEASURE,FFTW_UNALIGNED)))
+        ELSE
+          PLANS2(NP)=FFTW_PLAN_DFT_1D(LEN,XDUMMY,YDUMMY,FFTW_BACKWARD, &
+     &       IOR(FFTW_DESTROY_INPUT,IOR(FFTW_MEASURE,FFTW_UNALIGNED)))
+        END IF
+        PLANS1(NP)=ISIGN*LEN
+        PLAN=PLANS2(NP)
+      END IF
+      LENSAVE=LEN
+      DIRSAVE=DIR
+      PLANSAVE=PLAN
+      ISIGNSAVE=ISIGN
+      RETURN
+      END
+!
+!     ..........................................................................
       SUBROUTINE LIB_FFTW3(DIR,LEN,NFFT,X,Y)
 !     **************************************************************************
 !     **  1-D FFT                                                             **
@@ -3652,66 +3919,14 @@ INTEGER(4) :: I,J
       INTEGER(4)  ,INTENT(IN) :: NFFT
       COMPLEX(8)  ,INTENT(INOUT) :: X(LEN,NFFT)
       COMPLEX(8)  ,INTENT(OUT):: Y(LEN,NFFT)
-      CHARACTER(4),SAVE       :: DIRSAVE=''
-      INTEGER(4)  ,SAVE       :: LENSAVE=0
-      REAL(8)     ,SAVE       :: SCALE
-      INTEGER     ,SAVE       :: ISIGN
+      REAL(8)                 :: SCALE
+      INTEGER                 :: ISIGN
       COMPLEX(8)              :: XDUMMY(LEN)
-      COMPLEX(8)              :: YDUMMY(LEN)
-      INTEGER(4),SAVE         :: NP=0
-      INTEGER(4),PARAMETER    :: NPX=10 ! #(DIFFERENT FFT PLANS)
-      TYPE(C_PTR),SAVE        :: PLANS2(NPX),PLAN
-      INTEGER(4),SAVE         :: PLANS1(NPX)
-      LOGICAL                 :: DEF
+      TYPE(C_PTR)             :: PLAN
       INTEGER(4)              :: I
       INCLUDE 'FFTW3.F03'
 !     **************************************************************************
-      IF(DIR.NE.DIRSAVE.OR.LEN.NE.LENSAVE) THEN
-        IF (DIR.EQ.'GTOR') THEN
-          ISIGN=1
-        ELSE IF (DIR.EQ.'RTOG') THEN
-          ISIGN=-1
-        ELSE
-          CALL ERROR$MSG('DIRECTION ID NOT RECOGNIZED')
-          CALL ERROR$MSG('DIR MUST BE "GTOR" OR "RTOG"')
-          CALL ERROR$CHVAL('DIR',TRIM(DIR))
-          CALL ERROR$STOP('1D-FFTW')
-        END IF
-!
-!       == FIND PLAN IN THE LIST ===============================================
-        DEF=.FALSE.
-        DO I=1,NP
-          IF((LEN*ISIGN).EQ.PLANS1(I)) THEN
-            DEF=.TRUE.
-            PLAN=PLANS2(I)
-            EXIT
-          END IF
-        END DO
-!
-!       == CREATE NEW PLAN IF NOT IN THE LIST ==================================
-        IF(.NOT.DEF) THEN
-          WRITE(*,*) 'LIB_FFTW: CREATE PLAN FOR: ',TRIM(DIR),ISIGN,LEN,NP
-          NP=NP+1
-          IF(NP.GE.NPX) NP=NPX ! ALLOW ONLY NPX PLANS
-          IF(DIR.EQ.'RTOG') THEN
-            PLANS2(NP) = FFTW_PLAN_DFT_1D(LEN,XDUMMY,YDUMMY,FFTW_FORWARD,&
-              &IOR(FFTW_DESTROY_INPUT,IOR(FFTW_MEASURE,FFTW_UNALIGNED)))
-          ELSE IF (DIR.EQ.'GTOR') THEN
-            PLANS2(NP) = FFTW_PLAN_DFT_1D(LEN,XDUMMY,YDUMMY,FFTW_BACKWARD,&
-              &IOR(FFTW_DESTROY_INPUT,IOR(FFTW_MEASURE,FFTW_UNALIGNED)))
-          ELSE
-            CALL ERROR$MSG('DIRECTION ID NOT RECOGNIZED')
-            CALL ERROR$MSG('DIR MUST BE "GTOR" OR "RTOG"')
-            CALL ERROR$CHVAL('DIR',TRIM(DIR))
-            CALL ERROR$STOP('LIB_FFTW3')
-          END IF
-
-          PLANS1(NP)=ISIGN*LEN
-          PLAN=PLANS2(NP)
-        END IF
-        LENSAVE=LEN
-        DIRSAVE=DIR
-      END IF
+      CALL LIB_FFTW3_GETPLAN(DIR,LEN,PLAN,ISIGN)
 !
 !     ==========================================================================
 !     ==  NOW PERFORM FFT                                                     ==
@@ -3728,6 +3943,61 @@ INTEGER(4) :: I,J
         SCALE=1.D0/REAL(LEN,KIND=8)
         Y(:,:)=Y(:,:)*SCALE
       END IF
+      RETURN
+      END
+!
+!     ..........................................................................
+      SUBROUTINE LIB_FFTW3_SLABS(DIR,LEN,NSLAB,NR1L,STRIDE_R1 &
+     &                          ,NFFT,STRIDE_FFT,IOFF,X)
+!     **************************************************************************
+!     **  EXECUTED BY LIB$FFTC8_SLABS FOR FFTW3: REUSES THE SINGLE 1-D PLAN   **
+!     **  AND A SINGLE STACK SCRATCH BUFFER ACROSS ALL (NSLAB, NR1L, NFFT).   **
+!     **************************************************************************
+      USE, INTRINSIC :: ISO_C_BINDING
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN)    :: DIR
+      INTEGER(4)  ,INTENT(IN)    :: LEN
+      INTEGER(4)  ,INTENT(IN)    :: NSLAB
+      INTEGER(4)  ,INTENT(IN)    :: NR1L
+      INTEGER(4)  ,INTENT(IN)    :: STRIDE_R1
+      INTEGER(4)  ,INTENT(IN)    :: NFFT
+      INTEGER(4)  ,INTENT(IN)    :: STRIDE_FFT
+      INTEGER(4)  ,INTENT(IN)    :: IOFF
+      COMPLEX(8)  ,INTENT(INOUT) :: X(*)
+      COMPLEX(8)                 :: XDUMMY(LEN)
+      COMPLEX(8)                 :: YDUMMY(LEN)
+      TYPE(C_PTR)                :: PLAN
+      INTEGER                    :: ISIGN
+      REAL(8)                    :: SCALE
+      INTEGER(4)                 :: IFFT,IR1L,ISLAB,BASE,O1,O2
+      LOGICAL(4)                 :: TSCALE
+      INCLUDE 'FFTW3.F03'
+!     **************************************************************************
+      CALL LIB_FFTW3_GETPLAN(DIR,LEN,PLAN,ISIGN)
+      TSCALE=(DIR.EQ.'RTOG')
+      SCALE=1.D0/REAL(LEN,KIND=8)
+      DO IFFT=1,NFFT
+        DO IR1L=1,NR1L
+          BASE=IOFF+(IFFT-1)*STRIDE_FFT+(IR1L-1)*STRIDE_R1
+          IF(TSCALE) THEN
+            DO ISLAB=1,NSLAB
+              O1=BASE+(ISLAB-1)*LEN+1
+              O2=O1+LEN-1
+              XDUMMY=X(O1:O2)
+              CALL FFTW_EXECUTE_DFT(PLAN, XDUMMY, YDUMMY)
+              X(O1:O2)=YDUMMY*SCALE
+            END DO
+          ELSE
+            DO ISLAB=1,NSLAB
+              O1=BASE+(ISLAB-1)*LEN+1
+              O2=O1+LEN-1
+              XDUMMY=X(O1:O2)
+              CALL FFTW_EXECUTE_DFT(PLAN, XDUMMY, YDUMMY)
+              X(O1:O2)=YDUMMY
+            END DO
+          END IF
+        END DO
+      END DO
       RETURN
       END
 !
@@ -3880,6 +4150,7 @@ INTEGER(4) :: I,J
 !     **************************************************************************
       USE, INTRINSIC :: ISO_C_BINDING
       USE CUFFT_INTERFACE_MODULE
+      USE VESPAW_GPU_MODULE, ONLY : VESPAW$GPU_ENABLED,VESPAW$GPU_FFT_1D
       IMPLICIT NONE
       CHARACTER(*),INTENT(IN)    :: DIR
       INTEGER(4)  ,INTENT(IN)    :: LEN
@@ -3897,12 +4168,17 @@ INTEGER(4) :: I,J
       INTEGER(C_INT)             :: ISTAT
       INTEGER(C_INT)             :: NARR(1)
       REAL(8)                    :: SCALE
+      LOGICAL(4)                 :: TGPUDONE
 !     **************************************************************************
       IF(DIR.NE.'GTOR'.AND.DIR.NE.'RTOG') THEN
         CALL ERROR$MSG('DIRECTION ID NOT RECOGNIZED')
         CALL ERROR$MSG('DIR MUST BE "GTOR" OR "RTOG"')
         CALL ERROR$CHVAL('DIR',TRIM(DIR))
         CALL ERROR$STOP('LIB_CUFFT')
+      END IF
+      IF(VESPAW$GPU_ENABLED()) THEN
+        CALL VESPAW$GPU_FFT_1D(DIR,LEN,NFFT,X,Y,TGPUDONE)
+        IF(TGPUDONE) RETURN
       END IF
 !
 !     ==========================================================================
@@ -3973,6 +4249,7 @@ INTEGER(4) :: I,J
 !     **************************************************************************
       USE, INTRINSIC :: ISO_C_BINDING
       USE CUFFT_INTERFACE_MODULE
+      USE VESPAW_GPU_MODULE, ONLY : VESPAW$GPU_ENABLED,VESPAW$GPU_FFT_3D
       IMPLICIT NONE
       CHARACTER(4),INTENT(IN)   :: DIR
       INTEGER(4)  ,INTENT(IN)   :: N1,N2,N3
@@ -3985,7 +4262,18 @@ INTEGER(4) :: I,J
       INTEGER(C_INT)             :: NARR(3)
       INTEGER(C_INT)             :: DIRECTION
       REAL(8)                    :: SCALE
+      LOGICAL(4)                 :: TGPUDONE
 !     **************************************************************************
+      IF(DIR.NE.'RTOG'.AND.DIR.NE.'GTOR') THEN
+        CALL ERROR$MSG('DIRECTION ID NOT RECOGNIZED')
+        CALL ERROR$MSG('DIR MUST BE "GTOR" OR "RTOG"')
+        CALL ERROR$CHVAL('DIR',TRIM(DIR))
+        CALL ERROR$STOP('LIB_3DFFTCUFFT')
+      END IF
+      IF(VESPAW$GPU_ENABLED()) THEN
+        CALL VESPAW$GPU_FFT_3D(DIR,N1,N2,N3,1,X,Y,TGPUDONE)
+        IF(TGPUDONE) RETURN
+      END IF
       IF(DIR.EQ.'RTOG') THEN
         DIRECTION=CUFFT_FORWARD
       ELSE IF(DIR.EQ.'GTOR') THEN

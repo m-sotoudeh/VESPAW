@@ -238,7 +238,7 @@
      &           +4*(NSP)*1       & ! LMRX
      &           ,KIND=8)/MBYTE
       CALL REPORT$R8VAL(NFIL,'MEMORY REQUIRED BIG PERMANENT ARRAYS' &
-     &           ,MEMORY/MBYTE,'MBYTE')
+     &           ,MEMORY,'MBYTE')
       IF(TCONFINE) THEN
         CALL REPORT$STRING(NFIL,'SOLVENT PAULI-REPULSION INCLUDED')
         CALL REPORT$R8VAL(NFIL,'HEIGHT OF CONFINING POTENTIAL',VCONFINE,'H')
@@ -258,11 +258,15 @@
                                 CALL TRACE$PUSH('POTENTIAL$CLEAR')
       IF(ALLOCATED(YLMOFG)) DEALLOCATE(YLMOFG)
       IF(ALLOCATED(PSCOREG))DEALLOCATE(PSCOREG)
+      IF(ALLOCATED(DPSCOREG))DEALLOCATE(DPSCOREG)
       IF(ALLOCATED(PSTAUCOREG))DEALLOCATE(PSTAUCOREG)
       IF(ALLOCATED(DPSTAUCOREG))DEALLOCATE(DPSTAUCOREG)
       IF(ALLOCATED(VBARG))  DEALLOCATE(VBARG)
+      IF(ALLOCATED(DVBARG)) DEALLOCATE(DVBARG)
       IF(ALLOCATED(G0))     DEALLOCATE(G0)
+      IF(ALLOCATED(DG0))    DEALLOCATE(DG0)
       IF(ALLOCATED(V0))     DEALLOCATE(V0)
+      IF(ALLOCATED(DV0))    DEALLOCATE(DV0)
       IF(ALLOCATED(LMRX))   DEALLOCATE(LMRX)
                                 CALL TRACE$POP
       RETURN
@@ -333,11 +337,17 @@
       IMPLICIT NONE
 !     ******************************************************************
       TSET=.FALSE.
-      DEALLOCATE(YLMOFG)
-      DEALLOCATE(PSCOREG)
-      DEALLOCATE(VBARG)
-      DEALLOCATE(G0)
-      DEALLOCATE(V0)
+      IF(ALLOCATED(YLMOFG))     DEALLOCATE(YLMOFG)
+      IF(ALLOCATED(PSCOREG))    DEALLOCATE(PSCOREG)
+      IF(ALLOCATED(DPSCOREG))   DEALLOCATE(DPSCOREG)
+      IF(ALLOCATED(PSTAUCOREG)) DEALLOCATE(PSTAUCOREG)
+      IF(ALLOCATED(DPSTAUCOREG))DEALLOCATE(DPSTAUCOREG)
+      IF(ALLOCATED(VBARG))      DEALLOCATE(VBARG)
+      IF(ALLOCATED(DVBARG))     DEALLOCATE(DVBARG)
+      IF(ALLOCATED(G0))         DEALLOCATE(G0)
+      IF(ALLOCATED(DG0))        DEALLOCATE(DG0)
+      IF(ALLOCATED(V0))         DEALLOCATE(V0)
+      IF(ALLOCATED(DV0))        DEALLOCATE(DV0)
       RETURN
       END
 !
@@ -520,6 +530,7 @@
      &                          VCONFINE, R0, RBAS, RHO, &
      &                          EEXT, FORCEEXT, STRESSEXT, VEXT)
          CALL MPE$COMBINE('MONOMER','+',EEXT)
+         CALL MPE$COMBINE('MONOMER','+',FORCEEXT)
          CALL ENERGYLIST$SET('SOLVENT PAULI REPULSION', EEXT)
          CALL ENERGYLIST$ADD('TOTAL ENERGY', EEXT)
       END IF 
@@ -932,7 +943,8 @@
         TAUTOT(:,:)=TAUKIN(:,:)
         TAUTOT(:,1)=TAUTOT(:,1)+RWORK(:,1)
         CALL POTENTIAL_XC_TSCAN(NSPIN,NRL,NRL,NR1GLOB*NR2*NR3,CELLVOL &
-     &                 ,RHOE,GRHO,TAUTOT,EXC,VTAUKIN)
+     &                 ,RHOE,GRHO,TAUTOT,EXC,VTAUKIN,TSTRESS,STRESS1)
+        STRESST=STRESST+STRESS1
 !       == FORCE ON THE PSEUDO-CORE TAU: F=-INT VTAU*NABLA(PSTAUCORE) ====
         RWORK(:,1)=VTAUKIN(:,1)
         CALL PLANEWAVE$SUPFFT('RTOG',1,NGL,CTAU,NRL,RWORK)
@@ -942,6 +954,10 @@
         STRESST=STRESST+STRESS1
         DEALLOCATE(TAUTOT,RWORK,CTAU)
       ELSE IF(TSCANL) THEN
+        IF(TSTRESS) THEN
+          CALL ERROR$MSG('STRESS IS NOT IMPLEMENTED FOR DEORBITALIZED SCAN-L (DFT TYPE=20); USE TSCANDELOC=T')
+          CALL ERROR$STOP('POTENTIAL_VOFRHO')
+        END IF
         CALL POTENTIAL_XC_SCANL(NSPIN,NRL,NRL,NR1GLOB*NR2*NR3,CELLVOL &
      &                 ,RHOE,GRHO,LAPRHO,EXC)
       ELSE
@@ -1369,14 +1385,20 @@
       REAL(8)                 :: CC(3,3)
       COMPLEX(8)              :: P0(3,3,LMRXX),PM(3,3,LMRXX),PT(3,3)
       REAL(8)   ,PARAMETER    :: R8SMALL=1.D-20
+      REAL(8)                 :: GBAS_SF(3,3),KVEC_SF(3)
+      INTEGER(4)              :: NR1_SF,NR2_SF,NR3_SF
+      INTEGER(4),ALLOCATABLE  :: IGVEC_SF(:,:)
+      COMPLEX(8),ALLOCATABLE  :: RHO2_L(:),POT_L(:)
+      REAL(8)                 :: VB_L,STRESS_L(3,3)
 !      REAL(8)                 :: STRESSA(3,3),STRESSB(3,3),STRESSC(3,3)
 !     ******************************************************************
       PI=4.D0*ATAN(1.D0)
       FPI=4.D0*PI
       Y0=1.D0/SQRT(FPI)
       CALL PLANEWAVE$GETI4('NGAMMA',NGAMMA)
+      ALLOCATE(IGVEC_SF(3,NGL))
+      CALL PLANEWAVE$SF_GETMETA(NGL,GBAS_SF,KVEC_SF,NR1_SF,NR2_SF,NR3_SF,IGVEC_SF)
 !
-      ALLOCATE(EIGR(NGL))
       ALLOCATE(RHO2(NGL))
       ALLOCATE(VG(NGL))
 !
@@ -1391,6 +1413,13 @@
       POT(:)=(0.D0,0.D0)
       RHO2(:)=RHO(:)
 !
+!$omp parallel default(shared) &
+!$omp private(IAT,ISP,LM,L,M,CSVAR,CFAC,EIGR,IG,RHO2_L,POT_L,VB_L) if(NAT.GT.1)
+      ALLOCATE(EIGR(NGL),RHO2_L(NGL),POT_L(NGL))
+      RHO2_L(:)=(0.D0,0.D0)
+      POT_L(:)=(0.D0,0.D0)
+      VB_L=0.D0
+!$omp do schedule(static)
       DO IAT=1,NAT
         ISP=ISPECIES(IAT)
         LM=0
@@ -1402,9 +1431,10 @@
             CFAC(LM)=CSVAR*QLM(LM,IAT)
           ENDDO
         ENDDO
-        CALL PLANEWAVE$STRUCTUREFACTOR(TAU0(1,IAT),NGL,EIGR)
+        CALL PLANEWAVE_STRUCTUREFACTOR(TAU0(1,IAT),GBAS_SF,KVEC_SF &
+     &       ,NR1_SF,NR2_SF,NR3_SF,NGL,IGVEC_SF,EIGR)
         IF(NGAMMA.NE.0) THEN
-          VB=VB+QLM(1,IAT)*Y0*V0(NGAMMA,ISP)
+          VB_L=VB_L+QLM(1,IAT)*Y0*V0(NGAMMA,ISP)
         END IF
         DO IG=1,NGL
           CSVAR=(0.D0,0.D0)
@@ -1412,10 +1442,18 @@
             CSVAR=CSVAR+CFAC(LM)*YLMOFG(LM,IG)
           ENDDO
           CSVAR=CSVAR*EIGR(IG)
-          RHO2(IG)    =RHO2(IG)    +CSVAR*G0(IG,ISP)
-          POT(IG)=POT(IG)+CSVAR*V0(IG,ISP)+VBARG(IG,ISP)*Y0*EIGR(IG)
+          RHO2_L(IG)=RHO2_L(IG)+CSVAR*G0(IG,ISP)
+          POT_L(IG)=POT_L(IG)+CSVAR*V0(IG,ISP)+VBARG(IG,ISP)*Y0*EIGR(IG)
         ENDDO
       ENDDO
+!$omp end do
+!$omp critical(vespaw_hartree_1)
+      RHO2(:)=RHO2(:)+RHO2_L(:)
+      POT(:)=POT(:)+POT_L(:)
+      VB=VB+VB_L
+!$omp end critical(vespaw_hartree_1)
+      DEALLOCATE(EIGR,RHO2_L,POT_L)
+!$omp end parallel
 !
 !     ==================================================================
 !     ==  ADD BACKGROUND                                              ==
@@ -1503,8 +1541,18 @@
       ENDDO
       VQLM(:,:)=0.D0
       FORCE(:,:)=0.D0
+      IF(TSTRESS) THEN
+        CALL SPHERICAL$CCMAT0(LMRXX,1,LM2,CC)
+        CALL SPHERICAL$CCMATM(LMRXX,1,LM2,CC)
+      END IF
+!$omp parallel default(shared) &
+!$omp private(IAT,ISP,LM1,I,LM2,CC,P0,PM,EIGR,IG,CSVAR0,CSVAR,AVAL,CSUM,LM,CVAL,SVAR,BVAL,DVAL,J,PT,STRESS_L) if(NAT.GT.1)
+      ALLOCATE(EIGR(NGL))
       PT(:,:)=0.D0
+      STRESS_L(:,:)=0.D0
+!$omp do schedule(static)
       DO IAT=1,NAT
+        ISP=ISPECIES(IAT)
         IF(TSTRESS) THEN
           P0(:,:,:)=0.D0
           PM(:,:,:)=0.D0
@@ -1512,18 +1560,18 @@
             DO I=1,10
               CALL SPHERICAL$CCMAT0(LM1,I,LM2,CC)
               IF(LM2.EQ.0) EXIT
-              P0(:,:,LM2)=P0(:,:,LM2)+CFAC(LM1)*QLM(LM1,IAT)*CC(:,:)
+              P0(:,:,LM2)=P0(:,:,LM2)+CFAC(LM1)*QLM(LM1,IAT)*TRANSPOSE(CC(:,:))
             ENDDO
             DO I=1,10
               CALL SPHERICAL$CCMATM(LM1,I,LM2,CC)
               IF(LM2.EQ.0) EXIT
-              PM(:,:,LM2)=PM(:,:,LM2)+CFAC(LM1)*QLM(LM1,IAT)*CC(:,:)
+              PM(:,:,LM2)=PM(:,:,LM2)+CFAC(LM1)*QLM(LM1,IAT)*TRANSPOSE(CC(:,:))
             ENDDO
           ENDDO
         END IF
 
-        ISP=ISPECIES(IAT)
-        CALL PLANEWAVE$STRUCTUREFACTOR(TAU0(1,IAT),NGL,EIGR)
+        CALL PLANEWAVE_STRUCTUREFACTOR(TAU0(1,IAT),GBAS_SF,KVEC_SF &
+     &       ,NR1_SF,NR2_SF,NR3_SF,NGL,IGVEC_SF,EIGR)
         DO IG=1,NGL
           IF(IG.EQ.NGAMMA) THEN
             CSVAR0=(G0(IG,ISP)*CONJG(VG(IG))+V0(IG,ISP)*CONJG(RHO2(IG)))
@@ -1557,18 +1605,20 @@
             SVAR=REAL(DVAL+BVAL*CSUM,KIND=8)/(G2(IG)+R8SMALL)
             DO I=1,3
               DO J=1,3
-                STRESS(I,J)=STRESS(I,J)- REAL(PT(I,J)*AVAL,KIND=8) &
-     &                                 - GVEC(I,IG)*GVEC(J,IG)*SVAR
-!
-!                STRESSA(I,J)=STRESSA(I,J)- REAL(PT(I,J)*AVAL,KIND=8) 
-!                STRESSB(I,J)=STRESSB(I,J)- GVEC(I,IG)*GVEC(J,IG)*REAL(DVAL,KIND=8)/(G2(IG)+R8SMALL)
-!                STRESSC(I,J)=STRESSC(I,J)- GVEC(I,IG)*GVEC(J,IG)*REAL(BVAL*CSUM,KIND=8)/(G2(IG)+R8SMALL)
+                STRESS_L(I,J)=STRESS_L(I,J)- REAL(PT(I,J)*AVAL,KIND=8) &
+     &                                     - GVEC(I,IG)*GVEC(J,IG)*SVAR
               ENDDO
             ENDDO
             PT(:,:)=0.D0  ! RESET FOR NEXT G-VECTOR
           END IF
         ENDDO
       ENDDO
+!$omp end do
+!$omp critical(vespaw_hartree_2)
+      IF(TSTRESS) STRESS(:,:)=STRESS(:,:)+STRESS_L(:,:)
+!$omp end critical(vespaw_hartree_2)
+      DEALLOCATE(EIGR)
+!$omp end parallel
 !
 !     ==================================================================
 !     ==  MULTIPLY WITH INTEGRATION WEIGHT                            ==
@@ -1580,7 +1630,7 @@
       STRESS=STRESS*2.D0*GWEIGHT
 
       DEALLOCATE(VG)
-      DEALLOCATE(EIGR)
+      DEALLOCATE(IGVEC_SF)
       DEALLOCATE(RHO2)
       RETURN
       END
@@ -2055,7 +2105,7 @@
 !**     ROUTINE -- UNAFFECTED BY THIS FIX.                             **
 !***********************************************************************
       SUBROUTINE POTENTIAL_XC_TSCAN(NSPIN,NNRX,NNR,NNRSCAL,CELLVOL &
-     &                              ,RHO,GRHO,TAU,EXC,VTAU)
+     &                              ,RHO,GRHO,TAU,EXC,VTAU,TSTRESS,STRESS)
 !     ******************************************************************
 !     **  ENERGY: EXCHANGE BY EXACT SPIN SCALING (SCAN_XSIG_TAU) PLUS  **
 !     **  SPIN-POLARIZED SCAN CORRELATION (SCAN_C_EDENS) OF            **
@@ -2077,9 +2127,11 @@
       REAL(8)   ,INTENT(IN)   :: TAU(NNR,NSPIN)  ! (T,Z) CONVENTION, LIKE RHO
       REAL(8)   ,INTENT(OUT)  :: EXC
       REAL(8)   ,INTENT(OUT)  :: VTAU(NNR,NSPIN) ! D(EXC)/D(TAU), (T,Z) CONVENTION
+      LOGICAL(4),INTENT(IN)   :: TSTRESS
+      REAL(8)   ,INTENT(OUT)  :: STRESS(3,3)
       REAL(8)   ,PARAMETER    :: RHOMIN=1.D-8
       LOGICAL(4)               :: TSPIN,TCORR
-      INTEGER(4)               :: IR
+      INTEGER(4)               :: IR,I,J
       REAL(8)                  :: RHOT,RHOS,RHOUP,RHODN
       REAL(8)                  :: TAUT,TAUS,TAUUP,TAUDN
       REAL(8)                  :: GT(3),GS(3),GUP(3),GDN(3)
@@ -2088,12 +2140,24 @@
       REAL(8)                  :: VXUP,VXDN,VCUP,VCDN
       REAL(8)                  :: VTXUP,VTXDN,VTC
       REAL(8)                  :: GVUP2,GVDN2,GVC2
-      REAL(8)                  :: SSXC
+      REAL(8)                  :: SSXC,PI,CTF,DIAGSTRESS,SVAR
 !     ******************************************************************
       TSPIN=(NSPIN.EQ.2)
+      PI=4.D0*ATAN(1.D0)
+      CTF=0.3D0*(3.D0*PI**2)**(2.D0/3.D0)
       CALL DFT$GETL4('CORRELATION',TCORR)
       VTAU(:,:)=0.D0
       SSXC=0.D0
+      STRESS(:,:)=0.D0
+      DIAGSTRESS=0.D0
+!     == WARM UP LAZY SCAN_X/DEORB/SCAN_C MODULE INIT BEFORE PARALLEL REGION ==
+      CALL SCAN_XSIG_TAU(1.D0,0.D0,0.5D0,EXUP)
+      IF(TCORR) CALL SCAN_C_EDENS(1.D0,0.D0,0.D0,0.5D0,EC)
+!$omp parallel do schedule(static) default(shared) &
+!$omp private(IR,I,J,RHOT,RHOS,RHOUP,RHODN,TAUT,TAUS,TAUUP,TAUDN) &
+!$omp private(GT,GS,GUP,GDN,G2UP,G2DN,G2T,EXUP,EXDN,EC,EP,EM,D) &
+!$omp private(VXUP,VXDN,VCUP,VCDN,VTXUP,VTXDN,VTC,GVUP2,GVDN2,GVC2) &
+!$omp reduction(+:SSXC,DIAGSTRESS,STRESS) if(NNR.GE.2048)
       DO IR=1,NNR
         RHOT=RHO(IR,1)
         IF(RHOT.LT.RHOMIN) THEN
@@ -2111,8 +2175,8 @@
           TAUS=TAU(IR,NSPIN)
           GS(:)=GRHO(IR,:,NSPIN)
         END IF
-        RHOUP=MAX(0.5D0*(RHOT+RHOS),RHOMIN)
-        RHODN=MAX(0.5D0*(RHOT-RHOS),RHOMIN)
+        RHOUP=MAX(0.5D0*(RHOT+RHOS),0.D0)
+        RHODN=MAX(0.5D0*(RHOT-RHOS),0.D0)
         TAUT=TAU(IR,1)
         TAUUP=0.5D0*(TAUT+TAUS)
         TAUDN=0.5D0*(TAUT-TAUS)
@@ -2124,48 +2188,60 @@
         G2T=SUM(GT**2)
 !
 !       == ENERGY ======================================================
-        CALL SCAN_XSIG_TAU(RHOUP,G2UP,TAUUP,EXUP)
-        CALL SCAN_XSIG_TAU(RHODN,G2DN,TAUDN,EXDN)
+        EXUP=0.D0
+        IF(2.D0*RHOUP.GE.RHOMIN) CALL SCAN_XSIG_TAU(RHOUP,G2UP,TAUUP,EXUP)
+        EXDN=0.D0
+        IF(2.D0*RHODN.GE.RHOMIN) CALL SCAN_XSIG_TAU(RHODN,G2DN,TAUDN,EXDN)
         EC=0.D0
         IF(TCORR) CALL SCAN_C_EDENS(RHOUP,RHODN,G2T,TAUT,EC)
         SSXC=SSXC+EXUP+EXDN+EC
 !
 !       == D/D(RHO_SIGMA) AT FIXED GRADIENTS AND TAU ===================
-        D=MAX(1.D-6*RHOUP,1.D-10)
-        CALL SCAN_XSIG_TAU(RHOUP+D,G2UP,TAUUP,EP)
-        CALL SCAN_XSIG_TAU(RHOUP-D,G2UP,TAUUP,EM)
-        VXUP=(EP-EM)/(2.D0*D)
-        VCUP=0.D0
-        IF(TCORR) THEN
-          CALL SCAN_C_EDENS(RHOUP+D,RHODN,G2T,TAUT,EP)
-          CALL SCAN_C_EDENS(RHOUP-D,RHODN,G2T,TAUT,EM)
-          VCUP=(EP-EM)/(2.D0*D)
+        VXUP=0.D0; VCUP=0.D0
+        IF(2.D0*RHOUP.GE.RHOMIN) THEN
+          D=MAX(1.D-6*RHOUP,1.D-10)
+          CALL SCAN_XSIG_TAU(RHOUP+D,G2UP,TAUUP,EP)
+          CALL SCAN_XSIG_TAU(MAX(RHOUP-D,0.D0),G2UP,TAUUP,EM)
+          VXUP=(EP-EM)/(RHOUP+D-MAX(RHOUP-D,0.D0))
+          IF(TCORR) THEN
+            CALL SCAN_C_EDENS(RHOUP+D,RHODN,G2T,TAUT,EP)
+            CALL SCAN_C_EDENS(MAX(RHOUP-D,0.D0),RHODN,G2T,TAUT,EM)
+            VCUP=(EP-EM)/(RHOUP+D-MAX(RHOUP-D,0.D0))
+          END IF
         END IF
-        D=MAX(1.D-6*RHODN,1.D-10)
-        CALL SCAN_XSIG_TAU(RHODN+D,G2DN,TAUDN,EP)
-        CALL SCAN_XSIG_TAU(RHODN-D,G2DN,TAUDN,EM)
-        VXDN=(EP-EM)/(2.D0*D)
-        VCDN=0.D0
-        IF(TCORR) THEN
-          CALL SCAN_C_EDENS(RHOUP,RHODN+D,G2T,TAUT,EP)
-          CALL SCAN_C_EDENS(RHOUP,RHODN-D,G2T,TAUT,EM)
-          VCDN=(EP-EM)/(2.D0*D)
+        VXDN=0.D0; VCDN=0.D0
+        IF(2.D0*RHODN.GE.RHOMIN) THEN
+          D=MAX(1.D-6*RHODN,1.D-10)
+          CALL SCAN_XSIG_TAU(RHODN+D,G2DN,TAUDN,EP)
+          CALL SCAN_XSIG_TAU(MAX(RHODN-D,0.D0),G2DN,TAUDN,EM)
+          VXDN=(EP-EM)/(RHODN+D-MAX(RHODN-D,0.D0))
+          IF(TCORR) THEN
+            CALL SCAN_C_EDENS(RHOUP,RHODN+D,G2T,TAUT,EP)
+            CALL SCAN_C_EDENS(RHOUP,MAX(RHODN-D,0.D0),G2T,TAUT,EM)
+            VCDN=(EP-EM)/(RHODN+D-MAX(RHODN-D,0.D0))
+          END IF
         END IF
         RHO(IR,1)=0.5D0*(VXUP+VCUP+VXDN+VCDN)
         IF(TSPIN) RHO(IR,NSPIN)=0.5D0*(VXUP+VCUP-VXDN-VCDN)
 !
 !       == D/D(TAU) AT FIXED DENSITIES AND GRADIENTS ===================
-        D=MAX(1.D-6*ABS(TAUUP),1.D-10)
-        CALL SCAN_XSIG_TAU(RHOUP,G2UP,TAUUP+D,EP)
-        CALL SCAN_XSIG_TAU(RHOUP,G2UP,TAUUP-D,EM)
-        VTXUP=(EP-EM)/(2.D0*D)
-        D=MAX(1.D-6*ABS(TAUDN),1.D-10)
-        CALL SCAN_XSIG_TAU(RHODN,G2DN,TAUDN+D,EP)
-        CALL SCAN_XSIG_TAU(RHODN,G2DN,TAUDN-D,EM)
-        VTXDN=(EP-EM)/(2.D0*D)
+        VTXUP=0.D0
+        IF(2.D0*RHOUP.GE.RHOMIN) THEN
+          D=MAX(1.D-6*ABS(TAUUP),1.D-10*CTF*(2.D0*RHOUP)**(5.D0/3.D0),1.D-30)
+          CALL SCAN_XSIG_TAU(RHOUP,G2UP,TAUUP+D,EP)
+          CALL SCAN_XSIG_TAU(RHOUP,G2UP,TAUUP-D,EM)
+          VTXUP=(EP-EM)/(2.D0*D)
+        END IF
+        VTXDN=0.D0
+        IF(2.D0*RHODN.GE.RHOMIN) THEN
+          D=MAX(1.D-6*ABS(TAUDN),1.D-10*CTF*(2.D0*RHODN)**(5.D0/3.D0),1.D-30)
+          CALL SCAN_XSIG_TAU(RHODN,G2DN,TAUDN+D,EP)
+          CALL SCAN_XSIG_TAU(RHODN,G2DN,TAUDN-D,EM)
+          VTXDN=(EP-EM)/(2.D0*D)
+        END IF
         VTC=0.D0
         IF(TCORR) THEN
-          D=MAX(1.D-6*ABS(TAUT),1.D-10)
+          D=MAX(1.D-6*ABS(TAUT),1.D-10*CTF*RHOT**(5.D0/3.D0),1.D-30)
           CALL SCAN_C_EDENS(RHOUP,RHODN,G2T,TAUT+D,EP)
           CALL SCAN_C_EDENS(RHOUP,RHODN,G2T,TAUT-D,EM)
           VTC=(EP-EM)/(2.D0*D)
@@ -2175,17 +2251,23 @@
         IF(TSPIN) VTAU(IR,NSPIN)=0.5D0*(VTXUP-VTXDN)
 !
 !       == D/D(|GRAD RHO|**2) AT FIXED DENSITIES AND TAU ===============
-        D=MAX(1.D-6*G2UP,1.D-10)
-        CALL SCAN_XSIG_TAU(RHOUP,G2UP+D,TAUUP,EP)
-        CALL SCAN_XSIG_TAU(RHOUP,MAX(G2UP-D,0.D0),TAUUP,EM)
-        GVUP2=(EP-EM)/(G2UP+D-MAX(G2UP-D,0.D0))
-        D=MAX(1.D-6*G2DN,1.D-10)
-        CALL SCAN_XSIG_TAU(RHODN,G2DN+D,TAUDN,EP)
-        CALL SCAN_XSIG_TAU(RHODN,MAX(G2DN-D,0.D0),TAUDN,EM)
-        GVDN2=(EP-EM)/(G2DN+D-MAX(G2DN-D,0.D0))
+        GVUP2=0.D0
+        IF(2.D0*RHOUP.GE.RHOMIN) THEN
+          D=MAX(1.D-6*G2UP,1.D-10*(2.D0*RHOUP)**(8.D0/3.D0),1.D-30)
+          CALL SCAN_XSIG_TAU(RHOUP,G2UP+D,TAUUP,EP)
+          CALL SCAN_XSIG_TAU(RHOUP,MAX(G2UP-D,0.D0),TAUUP,EM)
+          GVUP2=(EP-EM)/(G2UP+D-MAX(G2UP-D,0.D0))
+        END IF
+        GVDN2=0.D0
+        IF(2.D0*RHODN.GE.RHOMIN) THEN
+          D=MAX(1.D-6*G2DN,1.D-10*(2.D0*RHODN)**(8.D0/3.D0),1.D-30)
+          CALL SCAN_XSIG_TAU(RHODN,G2DN+D,TAUDN,EP)
+          CALL SCAN_XSIG_TAU(RHODN,MAX(G2DN-D,0.D0),TAUDN,EM)
+          GVDN2=(EP-EM)/(G2DN+D-MAX(G2DN-D,0.D0))
+        END IF
         GVC2=0.D0
         IF(TCORR) THEN
-          D=MAX(1.D-6*G2T,1.D-10)
+          D=MAX(1.D-6*G2T,1.D-10*RHOT**(8.D0/3.D0),1.D-30)
           CALL SCAN_C_EDENS(RHOUP,RHODN,G2T+D,TAUT,EP)
           CALL SCAN_C_EDENS(RHOUP,RHODN,MAX(G2T-D,0.D0),TAUT,EM)
           GVC2=(EP-EM)/(G2T+D-MAX(G2T-D,0.D0))
@@ -2194,8 +2276,34 @@
 !       == GRAD RHOUP=(GRAD RHOT+GRAD RHOS)/2, GRAD RHODN=(..-..)/2    ==
         GRHO(IR,:,1)=GVUP2*GUP(:)+GVDN2*GDN(:)+2.D0*GVC2*GT(:)
         IF(TSPIN) GRHO(IR,:,NSPIN)=GVUP2*GUP(:)-GVDN2*GDN(:)
+        IF(TSTRESS) THEN
+          DIAGSTRESS=DIAGSTRESS+(EXUP+EXDN+EC) &
+     &              -RHOT*RHO(IR,1)-TAUT*VTAU(IR,1) &
+     &              -DOT_PRODUCT(GT,GRHO(IR,:,1))
+          IF(TSPIN) THEN
+            DIAGSTRESS=DIAGSTRESS-RHOS*RHO(IR,NSPIN)-TAUS*VTAU(IR,NSPIN) &
+     &                -DOT_PRODUCT(GS,GRHO(IR,:,NSPIN))
+          END IF
+          DO I=1,3
+            DO J=I,3
+              STRESS(I,J)=STRESS(I,J)-GT(I)*GRHO(IR,J,1)
+              IF(TSPIN) STRESS(I,J)=STRESS(I,J)-GS(I)*GRHO(IR,J,NSPIN)
+            ENDDO
+          ENDDO
+        END IF
       ENDDO
-      EXC=SSXC*CELLVOL/DBLE(NNRSCAL)
+!$omp end parallel do
+      SVAR=CELLVOL/DBLE(NNRSCAL)
+      EXC=SSXC*SVAR
+      IF(TSTRESS) THEN
+        DO I=1,3
+          STRESS(I,I)=(STRESS(I,I)+DIAGSTRESS)*SVAR
+          DO J=I+1,3
+            STRESS(I,J)=STRESS(I,J)*SVAR
+            STRESS(J,I)=STRESS(I,J)
+          ENDDO
+        ENDDO
+      END IF
       IF(EXC.NE.EXC) THEN
         CALL ERROR$MSG('POTENTIAL_XC_TSCAN')
         CALL ERROR$R8VAL('EXC',EXC)
@@ -2396,7 +2504,7 @@
               SVAR=6.D0*(1.D0-ARG)/(3.D0-2.D0*ARG)/ARG  !DF/F
               SVAR=RHO(J1,J2,J3)*POT(J1,J2,J3)*SVAR/(R2(IAT)-R1(IAT))
               VEC(:)=(RP(:)-RAT(:,IAT))/DIS
-              FORCE(:,IAT)=FORCE(:,IAT)-SVAR*VEC(:)
+              FORCE(:,IAT)=FORCE(:,IAT)+SVAR*VEC(:)
             ENDDO
           ENDDO
         ENDDO
