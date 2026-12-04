@@ -90,7 +90,7 @@ If you publish work using VESPAW, please cite:
 
 @software{sotoudeh2026vespaw,
   author  = {Sotoudeh, Mohsen},
-  title   = {{VESPAW}: variational electronic structure with projector augmented waves},
+  title   = "{VESPAW}: variational electronic structure with projector augmented waves",
   year    = {2026},
   version = {1.0.4},
   doi     = {10.5281/zenodo.23295633},
