@@ -772,6 +772,7 @@
 !     **                                                                      **
 !     **************************************************************************
       IMPLICIT NONE
+      LOGICAL(4),EXTERNAL  :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
       INTEGER(4),INTENT(IN) :: N
       REAL(8)   ,INTENT(IN) :: H(N,N)
       REAL(8)   ,INTENT(OUT):: E(N)
@@ -785,11 +786,17 @@
 !     ==========================================================================
 !     == DIAGONALIZE                                                          ==
 !     ==========================================================================
+      IF(GPU$USE('EIG',N,0,0)) THEN
+!       == SAME INPUT AND TRIANGLE AS LIB_LAPACK_DSYEV ========================
+        U=0.5D0*(H+TRANSPOSE(H))
+        CALL GPU$DSYEVD('U',N,U,E)
+      ELSE
 #IF DEFINED(CPPVAR_LAPACK_ESSL)
       CALL LIB_ESSL_DSPEV(N,H,E,U)
 #ELSE
       CALL LIB_LAPACK_DSYEV(N,H,E,U)
 #ENDIF
+      END IF
 !
 !     ==========================================================================
 !     == TEST                                                                 ==
@@ -838,6 +845,7 @@
 !     **                                                                      **
 !     **************************************************************************
       IMPLICIT NONE
+      LOGICAL(4),EXTERNAL  :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
       INTEGER(4),INTENT(IN) :: N
       COMPLEX(8),INTENT(IN) :: H(N,N)
       REAL(8)   ,INTENT(OUT):: E(N)
@@ -856,11 +864,17 @@
 !     ==========================================================================
 !     == DIAGONALIZE                                                          ==
 !     ==========================================================================
+      IF(GPU$USE('EIG',N,0,0)) THEN
+!       == SAME INPUT AND TRIANGLE AS LIB_LAPACK_ZHEEV ========================
+        U=0.5D0*(H+TRANSPOSE(CONJG(H)))
+        CALL GPU$ZHEEVD('L',N,U,E)
+      ELSE
 #IF DEFINED(CPPVAR_LAPACK_ESSL)
       CALL LIB_ESSL_ZHPEV(N,H,E,U)
 #ELSE
       CALL LIB_LAPACK_ZHEEV(N,H,E,U)
 #ENDIF
+      END IF
 !
 !     ==========================================================================
 !     == TEST                                                                 ==
@@ -1035,6 +1049,7 @@
 !     **                                                                      **
 !     **************************************************************************
       IMPLICIT NONE
+      LOGICAL(4),EXTERNAL  :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
       INTEGER(4),INTENT(IN) :: N
       REAL(8)   ,INTENT(IN) :: H(N,N)    ! HAMILTON MATRIX
       REAL(8)   ,INTENT(IN) :: S(N,N)    ! OVERLAP MATRIX
@@ -1079,6 +1094,12 @@
 !     ==========================================================================
 !     == DIAGONALIZE                                                          ==
 !     ==========================================================================
+      IF(GPU$USE('EIG',N,0,0)) THEN
+!       == SAME INPUT AND TRIANGLE AS LIB_LAPACK_DSYGV ========================
+        U=H
+        B=S
+        CALL GPU$DSYGVD('U',N,U,B,E)
+      ELSE
 #IF DEFINED(CPPVAR_LAPACK_ESSL)
       IF(TSYM) THEN
         CALL LIB_ESSL_DSYGV(N,H,S,E,U)
@@ -1088,6 +1109,7 @@
 #ELSE
       CALL LIB_LAPACK_DSYGV(N,H,S,E,U)
 #ENDIF
+      END IF
 !
 !     ==========================================================================
 !     == TEST RESULT OF THE ROUTINE                                           ==
@@ -1132,6 +1154,7 @@
 !     **************************************************************************
       USE LAPACKOPTIONS_MODULE
       IMPLICIT NONE
+      LOGICAL(4),EXTERNAL  :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
       INTEGER(4),INTENT(IN)               :: N         ! DIMENSION
       COMPLEX(8),INTENT(IN)               :: H(N,N)    ! HAMITON MATRIX
       COMPLEX(8),INTENT(IN)               :: S(N,N)    ! OVERLAP MATRIX
@@ -1162,6 +1185,16 @@
 !     ========================================================================
 !     == CALL LAPACK ROUTINE                                                ==
 !     ========================================================================
+      IF(GPU$USE('EIG',N,0,0)) THEN
+!       == SAME INPUT AND TRIANGLE AS LIB_LAPACK_ZHEGV / LIB_LAPACK_ZHEGVD ====
+        IF(GENERALEIGENVALUEC8_MODE.EQ.'ZHEGV') THEN
+          U=0.5D0*(H+TRANSPOSE(CONJG(H)))
+        ELSE
+          U=H
+        END IF
+        S1=S
+        CALL GPU$ZHEGVD('U',N,U,S1,E)
+      ELSE
 #IF DEFINED(CPPVAR_LAPACK_ESSL)
       CALL ERROR$MSG('GENERALEIGENVALUE PROBLEM NOT IMPLEMENTED FOR ESSL')
       CALL ERROR$STOP('GENERALEIGENVALUEC8')  
@@ -1176,6 +1209,7 @@
         CALL ERROR$STOP('LIB$GENERALEIGENVALUEC8')
       ENDIF
 #ENDIF
+      END IF
 !
 !     ========================================================================
 !     == TEST RESULT OF THE ROUTINE                                         ==
@@ -2790,6 +2824,7 @@ INTEGER(4) :: I,J
 !     **  MATRIX MULTPLICATION   A*B=C                                **
 !     ******************************************************************
       IMPLICIT NONE
+      LOGICAL(4),EXTERNAL  :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
       INTEGER(4),INTENT(IN) :: N
       INTEGER(4),INTENT(IN) :: M
       INTEGER(4),INTENT(IN) :: L
@@ -2803,6 +2838,10 @@ INTEGER(4) :: I,J
 #IF DEFINED(CPPVAR_BLAS_ESSL)
       CALL DGEMUL(A,N,'N',B,M,'N',C,N,N,M,L)
 #ELSE
+      IF(GPU$USE('GEMM',N,L,M)) THEN
+        CALL GPU$DGEMM('N','N',N,L,M,ONE,A,N,B,M,ZERO,C,N)
+        RETURN
+      END IF
       CALL DGEMM('N','N',N,L,M,ONE,A,N,B,M,ZERO,C,N)
 #ENDIF
       RETURN
@@ -2815,6 +2854,7 @@ INTEGER(4) :: I,J
 !     **  MATRIX MULTPLICATION   A*B=C                                **
 !     ******************************************************************
       IMPLICIT NONE
+      LOGICAL(4),EXTERNAL  :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
       INTEGER(4),INTENT(IN) :: N
       INTEGER(4),INTENT(IN) :: M
       INTEGER(4),INTENT(IN) :: L
@@ -2830,6 +2870,10 @@ INTEGER(4) :: I,J
 !#ELIF DEFINED(CPPVAR_BLAS_ATLAS)
 !      CALL ZGEMM('N','N',N,L,M,ONE,A,N,B,M,ZERO,C,N)
 #ELSE
+      IF(GPU$USE('GEMM',N,L,M)) THEN
+        CALL GPU$ZGEMM('N','N',N,L,M,ONE,A,N,B,M,ZERO,C,N)
+        RETURN
+      END IF
       C(:,:)=(0.D0,0.D0)
       CALL ZGEMM('N','N',N,L,M,ONE,A,N,B,M,ZERO,C,N)
 #ENDIF
@@ -2846,6 +2890,9 @@ INTEGER(4) :: I,J
 !     **  FOR TID=.TRUE., A AND C MAY USE IDENTICAL STORAGE           **
 !     ******************************************************************
       IMPLICIT NONE
+      LOGICAL(4),EXTERNAL  :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
+      LOGICAL(4),EXTERNAL  :: GPU$PRESENTC8
+      LOGICAL(4)           :: TGPU
       LOGICAL(4),INTENT(IN)   :: TID
       INTEGER(4),INTENT(IN)   :: N
       INTEGER(4),INTENT(IN)   :: M
@@ -2857,6 +2904,24 @@ INTEGER(4) :: I,J
       COMPLEX(8),ALLOCATABLE  :: WORK(:,:)
       INTEGER(4)              :: I,J,K
 !     ******************************************************************
+!     == GPU: TID STILL NEEDS THE COPY. ALIASED A AND C WOULD SHARE ONE   ==
+!     == DEVICE BUFFER (OPENACC PRESENT TABLE).                         ==
+      IF(GPU$PRESENTC8(N*M,A)) THEN
+        TGPU=GPU$USE('GEMMA',N,L,M)
+      ELSE
+        TGPU=GPU$USE('GEMM',N,L,M)
+      END IF
+      IF(TGPU) THEN
+        IF(TID) THEN
+          ALLOCATE(WORK(N,M))
+          WORK=A
+          CALL GPU$ZGEMM('N','N',N,L,M,(1.D0,0.D0),WORK,N,B,M,(1.D0,0.D0),C,N)
+          DEALLOCATE(WORK)
+        ELSE
+          CALL GPU$ZGEMM('N','N',N,L,M,(1.D0,0.D0),A,N,B,M,(1.D0,0.D0),C,N)
+        END IF
+        RETURN
+      END IF
       IF(TID) THEN
         ALLOCATE(WORK(N,M))
         WORK=A
@@ -2877,6 +2942,7 @@ INTEGER(4) :: I,J
 !     **   OPERATOR = SUM_I |PSI1(I)><PSI2(I)|                        **
 !     ******************************************************************
       IMPLICIT NONE
+      LOGICAL(4),EXTERNAL  :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
       INTEGER(4),INTENT(IN) :: LEN1
       INTEGER(4),INTENT(IN) :: LEN2
       INTEGER(4),INTENT(IN) :: N
@@ -2890,6 +2956,11 @@ INTEGER(4) :: I,J
       CALL DGEMUL(PSI1,LEN1,'N',PSI2,LEN2,'T',OPERATOR,LEN1,LEN1,N,LEN2)
 #ELSE 
 !     == OPERATOR=MATMUL(PSI1,TRANSPOSE(PSI2))
+      IF(GPU$USE('GEMM',LEN1,LEN2,N)) THEN
+        CALL GPU$DGEMM('N','T',LEN1,LEN2,N,1.D0,PSI1,LEN1,PSI2,LEN2,0.D0 &
+     &                ,OPERATOR,LEN1)
+        RETURN
+      END IF
       CALL DGEMM('N','T',LEN1,LEN2,N,1.D0,PSI1,LEN1,PSI2,LEN2,0.D0 &
      &          ,OPERATOR,LEN1)
 #ENDIF
@@ -2903,6 +2974,7 @@ INTEGER(4) :: I,J
 !     **   OPERATOR = SUM_I |PSI1(I)><PSI2(I)|                        **
 !     ******************************************************************
       IMPLICIT NONE
+      LOGICAL(4),EXTERNAL  :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
       INTEGER(4),INTENT(IN) :: LEN1
       INTEGER(4),INTENT(IN) :: LEN2
       INTEGER(4),INTENT(IN) :: N
@@ -2916,6 +2988,11 @@ INTEGER(4) :: I,J
       CALL ZGEMUL(PSI1,LEN1,'N',PSI2,LEN2,'C',OPERATOR,LEN1,LEN1,N,LEN2)
 #ELSE 
 !     == OPERATOR=MATMUL(PSI1,TRANSPOSE(PSI2))
+      IF(GPU$USE('GEMM',LEN1,LEN2,N)) THEN
+        CALL GPU$ZGEMM('N','C',LEN1,LEN2,N,(1.D0,0.D0),PSI1,LEN1,PSI2,LEN2 &
+     &                ,(0.D0,0.D0),OPERATOR,LEN1)
+        RETURN
+      END IF
       OPERATOR(:,:)=(0.D0,0.D0)
       CALL ZGEMM('N','C',LEN1,LEN2,N,(1.D0,0.D0) &
      &          ,PSI1(:,:),LEN1,PSI2(:,:),LEN2,(0.D0,0.D0),OPERATOR,LEN1)
@@ -2931,6 +3008,7 @@ INTEGER(4) :: I,J
 !     ** STATE VECTORS                                                **
 !     ******************************************************************
       IMPLICIT NONE
+      LOGICAL(4),EXTERNAL  :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
       LOGICAL(4),INTENT(IN) :: TID
       INTEGER(4),INTENT(IN) :: LEN
       INTEGER(4),INTENT(IN) :: N1
@@ -2951,7 +3029,11 @@ INTEGER(4) :: I,J
       IF(N1.LE.0.OR.N2.LE.0) RETURN
       IF(TID) THEN
 !       ==  OVERLAP(I,J) = 0.D0*OVERLAP+1.D0*SUM_K:PSI1(K,I)*PSI1(K,J) =
-        CALL DSYRK('U','T',N1,LEN,1.D0,PSI1,LEN,0.D0,OVERLAP,N1)
+        IF(GPU$USE('HERK',N1,0,LEN)) THEN
+          CALL GPU$DSYRK('U','T',N1,LEN,1.D0,PSI1,LEN,0.D0,OVERLAP,N1)
+        ELSE
+          CALL DSYRK('U','T',N1,LEN,1.D0,PSI1,LEN,0.D0,OVERLAP,N1)
+        END IF
         DO I=1,N1
           DO J=I+1,N2
             OVERLAP(J,I)=OVERLAP(I,J)
@@ -2961,6 +3043,11 @@ INTEGER(4) :: I,J
 #IF DEFINED(CPPVAR_BLAS_ESSL)
         CALL DGEMUL(PSI1,LEN,'T',PSI2,LEN,'N',OVERLAP,N1,N1,LEN,N2)
 #ELSE 
+        IF(GPU$USE('GEMM',N1,N2,LEN)) THEN
+          CALL GPU$DGEMM('T','N',N1,N2,LEN,1.D0,PSI1,LEN,PSI2,LEN &
+     &                  ,0.D0,OVERLAP,N1)
+          RETURN
+        END IF
         CALL DGEMM('T','N',N1,N2,LEN,1.D0,PSI1(:,:),LEN,PSI2(:,:),LEN &
      &             ,0.D0,OVERLAP,N1)
 #ENDIF
@@ -2976,6 +3063,9 @@ INTEGER(4) :: I,J
 !     ** STATE VECTORS                                                **
 !     ******************************************************************
       IMPLICIT NONE
+      LOGICAL(4),EXTERNAL  :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
+      LOGICAL(4),EXTERNAL  :: GPU$PRESENTC8
+      LOGICAL(4)           :: TGPU
       LOGICAL(4),INTENT(IN) :: TID
       INTEGER(4),INTENT(IN) :: LEN
       INTEGER(4),INTENT(IN) :: N1
@@ -2993,7 +3083,11 @@ INTEGER(4) :: I,J
       OVERLAP(:,:)=(0.D0,0.D0)
       IF(TID) THEN
 !       == ATTENTION: SCALAR FACTORS ARE SUPPOSED TO BE REAL AS THEY ARE
-        CALL ZHERK('U','C',N1,LEN,1.D0,PSI1,LEN,0.D0,OVERLAP,N1)
+        IF(GPU$USE('HERK',N1,0,LEN)) THEN
+          CALL GPU$ZHERK('U','C',N1,LEN,1.D0,PSI1,LEN,0.D0,OVERLAP,N1)
+        ELSE
+          CALL ZHERK('U','C',N1,LEN,1.D0,PSI1,LEN,0.D0,OVERLAP,N1)
+        END IF
         DO I=1,N1
           DO J=I+1,N2
             OVERLAP(J,I)=CONJG(OVERLAP(I,J))
@@ -3003,6 +3097,18 @@ INTEGER(4) :: I,J
 #IF DEFINED(CPPVAR_BLAS_ESSL)
         CALL ZGEMUL(PSI1,LEN,'C',PSI2,LEN,'N',OVERLAP,N1,N1,LEN,N2)
 #ELSE 
+        IF(GPU$PRESENTC8(LEN*N1,PSI1)) THEN
+          TGPU=GPU$USE('GEMMA',N1,N2,LEN)
+        ELSE IF(GPU$PRESENTC8(LEN*N2,PSI2)) THEN
+          TGPU=GPU$USE('GEMMB',N1,N2,LEN)
+        ELSE
+          TGPU=GPU$USE('GEMM',N1,N2,LEN)
+        END IF
+        IF(TGPU) THEN
+          CALL GPU$ZGEMM('C','N',N1,N2,LEN,(1.D0,0.D0),PSI1,LEN,PSI2,LEN &
+     &                  ,(0.D0,0.D0),OVERLAP,N1)
+          RETURN
+        END IF
         CALL ZGEMM('C','N',N1,N2,LEN,(1.D0,0.D0),PSI1,LEN,PSI2,LEN &
      &            ,(0.D0,0.D0),OVERLAP,N1)
 #ENDIF

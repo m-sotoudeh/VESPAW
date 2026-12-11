@@ -807,8 +807,19 @@ although it converges to the same energy; the cause is open.
 
 At $\bm k=0$ the wave functions can be chosen real. CP-PAW exploits this
 by packing two real bands into one complex array (``super wave
-functions''), which halves the number of FFTs. An alternative half-sphere
-storage (\key{GAMMASUPER}) is experimental and not yet correct.
+functions''), which halves the number of FFTs. The alternative
+half-sphere storage (\key{GAMMASUPER}) keeps one real band per array and
+only the coefficients $\psi(\bm G)$ of one half of the plane-wave sphere,
+with $\psi(-\bm G)=\psi^*(\bm G)$. A scalar product is then
+$\langle\psi_1|\psi_2\rangle=\Omega\bigl[2\,\mathrm{Re}
+\sum_{\bm G\neq0}'\psi_1^*(\bm G)\psi_2(\bm G)
++\psi_1(0)\psi_2(0)\bigr]$, where the primed sum runs over the half
+sphere and $\psi(0)$ is real. All subspace matrices are real, and the
+bands may only be combined with real coefficients: a complex
+coefficient would not multiply the real function but break the
+relation $\psi(-\bm G)=\psi^*(\bm G)$. With this storage the iterative
+solvers also work on half-sphere arrays, which is faster than unpacking
+the band pairs (Si$_{64}$: 1.7 times).
 
 \section{Slabs, molecules and the dipole correction}\label{sec:dipole}
 
@@ -1714,7 +1725,7 @@ pairs. The step length $\beta$ starts at 0.3 and stays between 0.02 and
 0.5. It grows by a factor 1.2 after each accepted step, and by 1.5
 within a streak of at least three accepted steps. If the Anderson step
 is more than ten times longer than the plain step $\beta K\bm r$, the
-plain step is used instead, because it is a descent direction.
+plain step $\beta K\bm r$ is used instead.
 
 \paragraph{Acceptance.} A trial point $\vth'$ is accepted if
 \begin{equation}
@@ -1736,8 +1747,15 @@ history. The response depends on the number of consecutive rejections:
 \item after the first, the next trial is the midpoint between the
   rejected point and the last accepted point;
 \item after the second, the Anderson history is discarded, $\beta$ is
-  halved, and the plain damped step $\beta K\bm r$ is taken from the last
-  accepted point;
+  halved, and the unpreconditioned step $\beta\bm r$ is taken from the
+  last accepted point. With $\delta\vth=\bm r$ the Hamiltonian changes by
+  exactly $\tilde H_{\mathrm{out}}-\tilde H[\vth]$, so the first-order
+  change of $\mathcal A$ is $\mathrm{Tr}[\Delta H\,\chi\,\Delta H]\le 0$
+  for the negative semidefinite response $\chi$. The Kerker-filtered step
+  $\beta K\bm r$ (filtered grid part, unfiltered $\Delta H$) has no such
+  guarantee. In Au fcc (HBS, 11 valence electrons) it was uphill to first
+  order at every step length, and the iteration cycled 6~meV above the
+  ground state, as did Cs and Ba bcc;
 \item further rejections halve the step towards the last accepted
   point;
 \item after five consecutive rejections, the last accepted point is

@@ -18,6 +18,9 @@
 ##           vespaw convert IN.cif OUT.strc --species-from ...  ##
 ##                                   -> structure-file importer  ##
 ##           vespaw run input.yaml  -> YAML input frontend      ##
+##           vespaw check FILE.cntl -> pre-flight input check   ##
+##             (also run automatically before every .cntl run;  ##
+##             errors stop the run, VESPAW_NOCHECK=1 skips it)  ##
 ##           vespaw input.yaml      -> (same, by extension)     ##
 ##                                                              ##
 ##  Everything else (structure/trajectory conversion tools:     ##
@@ -35,6 +38,8 @@ BINDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage() {
   echo "usage: vespaw [--np] FILE.<cntl|dcntl|dpcntl|bcntl|pcntl|gcntl> [args...]"
   echo "       vespaw run FILE.yaml [args...]   (or just: vespaw FILE.yaml)"
+  echo "       vespaw check FILE.cntl [--strc FILE.strc]   (pre-flight input check)"
+  echo "       vespaw export-ml -o OUT [-f extxyz|deepmd] SOURCES...   (MLIP training data)"
   echo "  dispatches by FILE's extension to the matching VESPAW tool;"
   echo "  runs the parallel build automatically under mpirun/mpiexec/srun."
   echo "  other tools (strc, tostrc, toxyz, tra, wave, murnaghan, ...) are"
@@ -54,7 +59,20 @@ if [ -n "${OMPI_COMM_WORLD_SIZE:-}" ] || [ -n "${PMI_SIZE:-}" ] \
   UNDER_MPI=1
 fi
 
+# -- the Python package (pre-flight check, YAML frontend) lives in the repository
+if [ -n "${VESPAW_HOME:-}" ] && [ -d "${VESPAW_HOME}/python/vespaw" ]; then
+  export PYTHONPATH="${VESPAW_HOME}/python${PYTHONPATH:+:$PYTHONPATH}"
+fi
+
 case "$1" in
+  check)
+    shift
+    exec python3 -m vespaw.check "$@"
+    ;;
+  export-ml)
+    shift
+    exec python3 -m vespaw.mlexport "$@"
+    ;;
   --help|-h|\?|--version|--parmfile)
     if [ "$UNDER_MPI" -eq 1 ]; then
       exec "${BINDIR}/vespaw_fast_mpi.x" "$@"
@@ -103,6 +121,27 @@ if [ ! -x "$TOOL" ]; then
   echo "vespaw: expected tool '$TOOL' not found or not executable" >&2
   echo "        (build it with the matching 'make' target first)" >&2
   exit 1
+fi
+
+# -- pre-flight check of a .cntl deck. Errors stop the run before the setups
+#    are built; warnings are printed and the run continues. Under MPI every
+#    rank checks (so that all of them stop together) and rank 0 reports.
+#    Skipped if VESPAW_NOCHECK=1 or the Python package is missing.
+if [ "$EXT_LC" = "cntl" ] && [ "${VESPAW_NOCHECK:-0}" != "1" ] \
+   && python3 -c "import vespaw.check" 2>/dev/null; then
+  RANK="${OMPI_COMM_WORLD_RANK:-${PMI_RANK:-${SLURM_PROCID:-0}}}"
+  set +e
+  if [ "$RANK" = "0" ]; then
+    python3 -m vespaw.check --auto "$FILE"
+  else
+    python3 -m vespaw.check --quiet "$FILE" 2>/dev/null
+  fi
+  RC=$?
+  set -e
+  if [ "$RC" -eq 2 ]; then
+    [ "$RANK" = "0" ] && echo "vespaw: input errors found, run not started (VESPAW_NOCHECK=1 to run anyway)" >&2
+    exit 2
+  fi
 fi
 
 exec "$TOOL" "$FILE" "$@"

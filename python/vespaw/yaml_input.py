@@ -187,8 +187,13 @@ def _format_scalar(v: Any, path: str) -> str:
         return str(v)
     if isinstance(v, float):
         s = f"{v:.10g}"
-        if "." not in s and "e" not in s and "E" not in s:
-            s += "."
+        # the .cntl reader needs a decimal point also before an exponent:
+        # 1e-10 is not read, 1.e-10 is
+        if "." not in s:
+            if "e" in s:
+                s = s.replace("e", ".e", 1)
+            else:
+                s += "."
         return s
     _fail(path, f"unsupported value type: {v!r}")
 
@@ -543,7 +548,17 @@ def _build_cntl(*, nstep: int, epwpsi_ry: float, dft_type: str,
 def _run_convert(structure_path: Path, strc_path: Path,
                   kdiv: Tuple[int, int, int],
                   kshift: Tuple[int, int, int]) -> None:
+    # vespaw_convert keeps the first block found per element: put the
+    # recommended setup of each element (potentials/RECOMMENDED.txt) first,
+    # so an element with several files never gets an untested one.
     species_files = sorted(_VESPAW_POT_DIR.glob("*.strc-species"))
+    rec_file = _VESPAW_POT_DIR / "RECOMMENDED.txt"
+    if rec_file.exists():
+        rec = [_VESPAW_POT_DIR / (line.split()[1] + ".strc-species")
+               for line in rec_file.read_text().splitlines()
+               if line.strip() and not line.startswith("#")]
+        rec = [p for p in rec if p.exists()]
+        species_files = rec + [p for p in species_files if p not in rec]
     if not species_files:
         raise VespawInputError(
             f"no *.strc-species files found in {_VESPAW_POT_DIR} -- the "

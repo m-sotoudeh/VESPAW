@@ -1,0 +1,113 @@
+{
+  "description": "Atom order of results.h5 (schema 2): NiO AFM-II with O_4 displaced, once with the atoms interleaved and in reverse of the internal species-sorted order (O_4, NI2, O_3, NI1) and once sorted. Every atom-resolved dataset must be in input order: positions equal the input, forces equal the named FORCE lines, atomic numbers and the AFM moment signs sit on the right atoms, the index maps invert each other, and both runs give the same forces and moments per atom name.",
+  "inputs": [
+    "nio.cntl",
+    "nio.strc"
+  ],
+  "timeout": 7200,
+  "defaults": {
+    "@NINTBO@": "",
+    "@HFWEIGHT@": ""
+  },
+  "runs": {
+    "shuffled": {
+      "stages": [
+        {
+          "subs": {
+            "@START@": "T",
+            "@NSTEP@": "300",
+            "@ORBPOT@": "ORBPOT",
+            "@PSIDYN@": "STOP=F FRIC=0.02 SAFEORTHO=T\n    !AUTO FRIC(-)=0.3 FACT(-)=0.97 FRIC(+)=0.3 FACT(+)=1. MINFRIC=0.02 !END\n ",
+            "@ATOMS@": "  !ATOM  NAME= 'O_4'  R=  1.53    1.50      1.48   !END\n  !ATOM  NAME= 'NI2'  R=  1.00    1.00      1.00   !END\n  !ATOM  NAME= 'O_3'  R=  0.50    0.50      0.50   !END\n  !ATOM  NAME= 'NI1'  R=  0.00    0.00      0.00   !END"
+          }
+        },
+        {
+          "subs": {
+            "@START@": "F",
+            "@NSTEP@": "300",
+            "@ORBPOT@": "ORBPOT_OFF",
+            "@PSIDYN@": "OPTIMIZER='DAV' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T",
+            "@ATOMS@": "  !ATOM  NAME= 'O_4'  R=  1.53    1.50      1.48   !END\n  !ATOM  NAME= 'NI2'  R=  1.00    1.00      1.00   !END\n  !ATOM  NAME= 'O_3'  R=  0.50    0.50      0.50   !END\n  !ATOM  NAME= 'NI1'  R=  0.00    0.00      0.00   !END"
+          }
+        }
+      ]
+    },
+    "sorted": {
+      "stages": [
+        {
+          "subs": {
+            "@START@": "T",
+            "@NSTEP@": "300",
+            "@ORBPOT@": "ORBPOT",
+            "@PSIDYN@": "STOP=F FRIC=0.02 SAFEORTHO=T\n    !AUTO FRIC(-)=0.3 FACT(-)=0.97 FRIC(+)=0.3 FACT(+)=1. MINFRIC=0.02 !END\n ",
+            "@ATOMS@": "  !ATOM  NAME= 'NI1'  R=  0.00    0.00      0.00   !END\n  !ATOM  NAME= 'NI2'  R=  1.00    1.00      1.00   !END\n  !ATOM  NAME= 'O_3'  R=  0.50    0.50      0.50   !END\n  !ATOM  NAME= 'O_4'  R=  1.53    1.50      1.48   !END"
+          }
+        },
+        {
+          "subs": {
+            "@START@": "F",
+            "@NSTEP@": "300",
+            "@ORBPOT@": "ORBPOT_OFF",
+            "@PSIDYN@": "OPTIMIZER='DAV' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T",
+            "@ATOMS@": "  !ATOM  NAME= 'NI1'  R=  0.00    0.00      0.00   !END\n  !ATOM  NAME= 'NI2'  R=  1.00    1.00      1.00   !END\n  !ATOM  NAME= 'O_3'  R=  0.50    0.50      0.50   !END\n  !ATOM  NAME= 'O_4'  R=  1.53    1.50      1.48   !END"
+          }
+        }
+      ]
+    }
+  },
+  "agree": [
+    {
+      "runs": [
+        "shuffled",
+        "sorted"
+      ],
+      "quantity": "energy",
+      "tol": 2e-06
+    }
+  ],
+  "h5": [
+    {
+      "run": "shuffled",
+      "file": "results.h5",
+      "strc": "nio.strc",
+      "atomic_numbers": {
+        "NI": 28,
+        "O_": 8
+      },
+      "moment_signs": {
+        "NI1": -1,
+        "NI2": 1
+      },
+      "min_moment": 1.0,
+      "force_tol": 1e-07,
+      "position_tol": 1e-07
+    },
+    {
+      "run": "sorted",
+      "file": "results.h5",
+      "strc": "nio.strc",
+      "atomic_numbers": {
+        "NI": 28,
+        "O_": 8
+      },
+      "moment_signs": {
+        "NI1": -1,
+        "NI2": 1
+      },
+      "min_moment": 1.0,
+      "force_tol": 1e-07,
+      "position_tol": 1e-07
+    }
+  ],
+  "h5_agree": [
+    {
+      "runs": [
+        "shuffled",
+        "sorted"
+      ],
+      "file": "results.h5",
+      "force_tol": 0.0001,
+      "moment_tol": 0.0001
+    }
+  ]
+}

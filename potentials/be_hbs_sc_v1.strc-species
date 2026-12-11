@@ -1,0 +1,14 @@
+# BE -- HBS with 1s in valence (ZV 4, as VASP Be_sv), radii 0.5 RCOV, two partial waves for s and p, promoted 2026-12-08.
+# ACWF volume error (%): be_ndlss_v0: FCC +0.56, BCC +0.69, Be2O +0.26, BeO +0.94, BeO2 +0.22
+#   -> be_hbs_sc_v1: FCC +0.06, BCC +0.16, Be2O -0.22, BeO +0.02, BeO2 -0.18
+#   (regression_hard/setup_verification, fit_80ry.txt, one k-mesh per EOS)
+  !SPECIES NAME='BE' NPRO=2 2 1 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='BE_HBS_SC_V1' EL='BE' ZV=4. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

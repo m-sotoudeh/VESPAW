@@ -128,9 +128,10 @@ IF(TDEBUG) WRITE(*,"('CG-MIXER: POT   :',3F10.7)") V(1:3,1)
 !           == G/-G RECONSTRUCTION NEEDED) BEFORE HANDING BACK TO WAVES$ETOT==
             ALLOCATE(PSIU(NGL,NDIM,NB))
             ALLOCATE(PROJU(NDIM,NB,NPRO))
-            TREALSUB=(NB.NE.NBH)
+            TREALSUB=(NB.NE.NBH).OR.GSET%TSUPER
             IF(NB.EQ.NBH) THEN
                PSIU=THIS%PSI0
+               CALL PLANEWAVE$GAMMAREAL(NGL,NDIM*NB,PSIU)
             ELSE
                CALL CG_UNPACKSUPER(NGL,NDIM,NB,NBH,THIS%PSI0,PSIU)
             END IF
@@ -274,6 +275,10 @@ IF(TDEBUG) WRITE(*,"('CG-MIXER: POT   :',3F10.7)") V(1:3,1)
       COMPLEX(8),ALLOCATABLE :: PROJROT(:,:,:)
       REAL(8)   ,ALLOCATABLE :: SUBEPS(:)
       INTEGER(4)              :: IB1,IB2
+      LOGICAL(4),EXTERNAL     :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
+      LOGICAL(4),EXTERNAL     :: GPU$ON,WAVES$DEVHPSIOK
+      LOGICAL(4)              :: TDK       ! PSI, HPSI, OPSI ON THE DEVICE
+      INTEGER(4)              :: NG
 !     == SCAN0R DAV+ANDERSON INSTABILITY DIAGNOSTIC (2026-09-10): OPT-IN,   ==
 !     == FOLLOW-UP TO VESPAW_DAV_COND_DIAG IN DAVIDSON_BLOCK_SWEEP -- THAT  ==
 !     == DIAGNOSTIC ONLY COVERS THE EXPANDED (PSISURV+DELTA) TRIAL         ==
@@ -337,10 +342,38 @@ IF(TDEBUG) WRITE(*,"('CG-MIXER: POT   :',3F10.7)") V(1:3,1)
       END IF
       ALLOCATE(HPSI(NGL,NDIM,NBH))
       ALLOCATE(OPSI(NGL,NDIM,NBH))
+!     == GPU BUILD (TDK): PSI IS UPLOADED ONCE, H|PSI> AND O|PSI> ARE   ==
+!     == FORMED ON THE DEVICE (WAVES$SETDEVKEEP, AS IN THE DAVIDSON AND ==
+!     == RMM BLOCKS) AND SUBH, SUBO TOO. PSI STAYS ON THE DEVICE FOR    ==
+!     == THE ROTATION GEMM BELOW. SAME OPERATIONS AS THE HOST PATH.     ==
+      NG=NGL*NDIM
+      TDK=GPU$ON().AND.(NBH.EQ.NB)
+      IF(TDK) TDK=WAVES$DEVHPSIOK(NGL,NDIM,NB)
+      IF(TDK) THEN
+        CALL GPU$CREATEC8(NG*NB,PSI)
+        CALL GPU$TODEVC8(NG*NB,PSI)
+        CALL GPU$CREATEC8(NG*NB,HPSI)
+        CALL GPU$CREATEC8(NG*NB,OPSI)
+                                 CALL TIMING$CLOCKON('SR:HPSI')
+        CALL WAVES$SETDEVKEEP(.TRUE.)
+        CALL WAVES_HPSI(MAP,GSET,ISPIN,NGL,NDIM,NDIMD,NBH,NPRO,LMNXX,NAT &
+     &                  ,NRL,PSI,V(1,ISPIN),R0,PROJ,DH,HPSI)
+                                 CALL TIMING$CLOCKOFF('SR:HPSI')
+                                 CALL TIMING$CLOCKON('SR:OPSI')
+        CALL GPU$ZCOPYD(NG*NB,PSI,OPSI)
+        CALL WAVES_OPSI(NB,NBH,NPRO,NAT,NGL,R0,PROJ,OPSI)
+        CALL WAVES$SETDEVKEEP(.FALSE.)
+                                 CALL TIMING$CLOCKOFF('SR:OPSI')
+      ELSE
+                                 CALL TIMING$CLOCKON('SR:HPSI')
       CALL WAVES_HPSI(MAP,GSET,ISPIN,NGL,NDIM,NDIMD,NBH,NPRO,LMNXX,NAT &
      &                ,NRL,PSI,V(1,ISPIN),R0,PROJ,DH,HPSI)
+                                 CALL TIMING$CLOCKOFF('SR:HPSI')
+                                 CALL TIMING$CLOCKON('SR:OPSI')
       OPSI=PSI
       CALL WAVES_OPSI(NB,NBH,NPRO,NAT,NGL,R0,PROJ,OPSI)
+                                 CALL TIMING$CLOCKOFF('SR:OPSI')
+      END IF
 
       ALLOCATE(SUBH(NB,NB))
       ALLOCATE(SUBO(NB,NB))
@@ -353,10 +386,21 @@ IF(TDEBUG) WRITE(*,"('CG-MIXER: POT   :',3F10.7)") V(1:3,1)
 !     == FOUND WHILE VALIDATING THE RMM-DELAY/MIXER WORK UNDER ACTUAL MPI    ==
 !     == FOR THE FIRST TIME THIS PROJECT HAS DONE SO (PRIOR TESTING WAS      ==
 !     == SERIAL-ONLY, PAW_FAST.X). THIS BUG PREDATES THIS SESSION.           ==
+                                 CALL TIMING$CLOCKON('SR:SUB')
+      IF(TDK) THEN
+        CALL PLANEWAVE$SCALARPRODUCTDEV(NGL,NDIM,NB,PSI,NB,HPSI,SUBH)
+        CALL MPE$COMBINE('K','+',SUBH)
+        CALL PLANEWAVE$SCALARPRODUCTDEV(NGL,NDIM,NB,PSI,NB,OPSI,SUBO)
+        CALL MPE$COMBINE('K','+',SUBO)
+        CALL GPU$DROPC8(NG*NB,HPSI)
+        CALL GPU$DROPC8(NG*NB,OPSI)
+      ELSE
       CALL PLANEWAVE$SCALARPRODUCT('',NGL,NDIM,NB,PSI,NB,HPSI,SUBH)
       CALL MPE$COMBINE('K','+',SUBH)
       CALL PLANEWAVE$SCALARPRODUCT('',NGL,NDIM,NB,PSI,NB,OPSI,SUBO)
       CALL MPE$COMBINE('K','+',SUBO)
+      END IF
+                                 CALL TIMING$CLOCKOFF('SR:SUB')
       DEALLOCATE(HPSI)
       DEALLOCATE(OPSI)
 
@@ -399,7 +443,9 @@ IF(TDEBUG) WRITE(*,"('CG-MIXER: POT   :',3F10.7)") V(1:3,1)
 
       ALLOCATE(SUBVEC(NB,NB))
       ALLOCATE(SUBEPS(NB))
+                                 CALL TIMING$CLOCKON('SR:EIG')
       CALL LIB$GENERALEIGENVALUEC8(NB,SUBH,SUBO,SUBEPS,SUBVEC)
+                                 CALL TIMING$CLOCKOFF('SR:EIG')
       IF(TDAVCONDDIAG) THEN
         PRINT*,'VESPAW_DAV_COND_DIAG SUBSPACEROTATE CALL=',CGSRCALL &
      &        ,' NB=',NB &
@@ -409,25 +455,45 @@ IF(TDEBUG) WRITE(*,"('CG-MIXER: POT   :',3F10.7)") V(1:3,1)
       DEALLOCATE(SUBH)
       DEALLOCATE(SUBO)
 
+                                 CALL TIMING$CLOCKON('SR:ROT')
       ALLOCATE(PSIROT(NGL,NDIM,NB))
-      PSIROT=(0.D0,0.D0)
-      DO IB2=1,NB
-        DO IB1=1,NB
-          PSIROT(:,:,IB2)=PSIROT(:,:,IB2)+PSI(:,:,IB1)*SUBVEC(IB1,IB2)
+!     == GPU BUILD ONLY: THE ROTATION AS ONE ZGEMM ON THE DEVICE. THE HOST ==
+!     == LOOP BELOW IS UNCHANGED, AND GPU$USE IS ALWAYS FALSE ON THE CPU.  ==
+!     == THE ALTERNATIVE IS THIS NB*NB LOOP, NOT A THREADED BLAS CALL, SO  ==
+!     == THE TEST IS THE WORK VOLUME ('PMIX') AND NOT THE ARITHMETIC       ==
+!     == INTENSITY ('GEMM'): AT SI216 (NG=15400, NB=486) THE INTENSITY IS  ==
+!     == 239, JUST BELOW GEMM_MIN, AND THE LOOP TOOK 15 S PER CALL.        ==
+      IF(GPU$USE('PMIX',NGL*NDIM,NB,NB)) THEN
+        CALL GPU$ZGEMM('N','N',NGL*NDIM,NB,NB,(1.D0,0.D0),PSI,NGL*NDIM &
+     &                ,SUBVEC,NB,(0.D0,0.D0),PSIROT,NGL*NDIM)
+      ELSE
+        PSIROT=(0.D0,0.D0)
+        DO IB2=1,NB
+          DO IB1=1,NB
+            PSIROT(:,:,IB2)=PSIROT(:,:,IB2)+PSI(:,:,IB1)*SUBVEC(IB1,IB2)
+          END DO
         END DO
-      END DO
+      END IF
+!     == TDK: THE DEVICE COPY OF PSI IS STALE FROM HERE ON =============
+      IF(TDK) CALL GPU$DROPC8(NG*NB,PSI)
       PSI=PSIROT
       DEALLOCATE(PSIROT)
 
       ALLOCATE(PROJROT(NDIM,NB,NPRO))
       PROJROT=(0.D0,0.D0)
-      DO IB2=1,NB
-        DO IB1=1,NB
-          PROJROT(:,IB2,:)=PROJROT(:,IB2,:)+PROJ(:,IB1,:)*SUBVEC(IB1,IB2)
+      IF(GPU$USE('PMIX',NDIM*NPRO,NB,NB)) THEN
+        CALL GPU$PROJMIX(NDIM,NB,NPRO,PROJ,0,NB,SUBVEC,NB,0,PROJROT,NB &
+     &                  ,1.D0,.TRUE.)
+      ELSE
+        DO IB2=1,NB
+          DO IB1=1,NB
+            PROJROT(:,IB2,:)=PROJROT(:,IB2,:)+PROJ(:,IB1,:)*SUBVEC(IB1,IB2)
+          END DO
         END DO
-      END DO
+      END IF
       PROJ=PROJROT
       DEALLOCATE(PROJROT)
+                                 CALL TIMING$CLOCKOFF('SR:ROT')
 
       IF(TPSRQ.AND.NAT.GE.8) THEN
 !       == ATOM-8 OUTGOING PROJ, RIGHT AFTER THIS ROUTINE'S OWN PURE          ==
@@ -712,9 +778,10 @@ IF(TDEBUG) WRITE(*,"('CG-MIXER: POT   :',3F10.7)") V(1:3,1)
 !           == ARRAYS, REPACK BEFORE RETURNING.                            ==
             ALLOCATE(PSIU(NGL,NDIM,NB))
             ALLOCATE(PROJU(NDIM,NB,NPRO))
-            TREALSUB=(NB.NE.NBH)
+            TREALSUB=(NB.NE.NBH).OR.GSET%TSUPER
             IF(NB.EQ.NBH) THEN
                PSIU=THIS%PSI0
+               CALL PLANEWAVE$GAMMAREAL(NGL,NDIM*NB,PSIU)
             ELSE
                CALL CG_UNPACKSUPER(NGL,NDIM,NB,NBH,THIS%PSI0,PSIU)
             END IF
@@ -1204,9 +1271,10 @@ IF(TDEBUG) WRITE(*,"('CG-MIXER: POT   :',3F10.7)") V(1:3,1)
             CALL ATOMLIST$GETR8A('R(0)',0,3*NAT,R0)
             ALLOCATE(PSIU(NGL,NDIM,NB))
             ALLOCATE(PROJU(NDIM,NB,NPRO))
-            TREALSUB=(NB.NE.NBH)
+            TREALSUB=(NB.NE.NBH).OR.GSET%TSUPER
             IF(NB.EQ.NBH) THEN
                PSIU=THIS%PSI0
+               CALL PLANEWAVE$GAMMAREAL(NGL,NDIM*NB,PSIU)
             ELSE
                CALL CG_UNPACKSUPER(NGL,NDIM,NB,NBH,THIS%PSI0,PSIU)
             END IF
@@ -1608,9 +1676,10 @@ END MODULE EDFTVAR_MODULE
             ALLOCATE(SMAT(NB,NB))
             ALLOCATE(UMAT(NB,NB))
             ALLOCATE(EVAL(NB))
-            TREALSUB=(NB.NE.NBH)
+            TREALSUB=(NB.NE.NBH).OR.GSET%TSUPER
             IF(NB.EQ.NBH) THEN
               PSIU=THIS%PSI0
+              CALL PLANEWAVE$GAMMAREAL(NGL,NDIM*NB,PSIU)
             ELSE
               CALL CG_UNPACKSUPER(NGL,NDIM,NB,NBH,THIS%PSI0,PSIU)
             END IF
@@ -2066,6 +2135,11 @@ END MODULE EDFTVAR_MODULE
 !     == WAS REPLACED 2026-09-23 BY PROPER ORTHOGONALIZATION -- SEE THE     ==
 !     == "ROBUST SUBSPACE" BLOCK IN THE SWEEP LOOP AND THE DEV NOTES.)  ==
       INTEGER(4)               :: NGOOD,GOODIDX(NB)
+      LOGICAL(4),EXTERNAL      :: GPU$USE   ! GPU BUILD: SEE VESPAW_GPU.F90
+      LOGICAL(4)               :: TRES      ! BLOCK ON THE DEVICE (GPU BUILD)
+      LOGICAL(4)               :: TDK       ! ... FOR THE WHOLE SWEEP (GPU BUILD)
+      LOGICAL(4),EXTERNAL      :: WAVES$DEVHPSIOK
+      INTEGER(4)               :: ISRC(NB)
 !     ******************************************************************
       IF(.NOT.TFLOORCHECKED) THEN
         CALL GET_ENVIRONMENT_VARIABLE('VESPAW_EDFT_LOCK_FLOOR',CENVFLOOR)
@@ -2115,6 +2189,25 @@ END MODULE EDFTVAR_MODULE
       ALLOCATE(RNORMMAT(NB,NB),SLOCK(NB,NB),SACT(NB,NB))
       ALLOCATE(GMAT(NB,NB),GVEC(NB,NB),TMAT(NB,NB),CMAT(NB,NB))
       ALLOCATE(GEIG(NB),DNORM0(NB),DSCALE(NB))
+!     == GPU BUILD: KEEP THE BLOCK ON THE DEVICE FROM THE ORTHOGONALIZATION ==
+!     == TO THE RITZ STEP OF EACH SWEEP. ALWAYS .FALSE. IN CPU BUILDS.      ==
+      TRES=GPU$USE('DRES',NG,NB,0)
+!     == TDK (GPU BUILD, NDIM=1, NO TAU TERM): THE BLOCK STAYS ON          ==
+!     == THE DEVICE FOR THE WHOLE CALL. H, O, THE RESIDUALS, THE          ==
+!     == PRECONDITIONER, LOCKING AND THE PROJECTIONS OF D RUN THERE, AND  ==
+!     == ONLY THE GATHERED BANDS GO UP AND THE RITZ VECTORS COME BACK.    ==
+!     == THE HOST COPIES OF PB,HB,OB,D,HD,OD,W ARE THEN NOT KEPT CURRENT. ==
+      TDK=.FALSE.
+      IF(TRES) TDK=WAVES$DEVHPSIOK(NGL,NDIM,NB)
+      IF(TDK) THEN
+        CALL GPU$CREATEC8(NG*NB,PB)
+        CALL GPU$CREATEC8(NG*NB,HB)
+        CALL GPU$CREATEC8(NG*NB,OB)
+        CALL GPU$CREATEC8(NG*NB,D)
+        CALL GPU$CREATEC8(NG*NB,HD)
+        CALL GPU$CREATEC8(NG*NB,OD)
+        CALL GPU$CREATEC8(NG*NB,W)
+      END IF
 !
 !     == SEED EPS WITH A REAL RAYLEIGH-RITZ ESTIMATE FROM PSI ALONE BEFORE ==
 !     == THE FIRST RESIDUAL IS EVER COMPUTED. ON THE VERY FIRST CALL, EPS  ==
@@ -2124,7 +2217,9 @@ END MODULE EDFTVAR_MODULE
 !     == VECTOR, ~1.D100 IN MAGNITUDE -- WHICH MAKES SUBH/SUBO SPAN ~200   ==
 !     == ORDERS OF MAGNITUDE, CATASTROPHICALLY ILL-CONDITIONING THE        ==
 !     == GENERALIZED EIGENPROBLEM.                                        ==
+                                 CALL TIMING$CLOCKON('DAV:SEED')
       CALL CG_SUBSPACEROTATE(NGL,NDIM,NB,NB,NPRO,R0,PSI,PROJ,EPS)
+                                 CALL TIMING$CLOCKOFF('DAV:SEED')
 
       NLOCK=0
       NACT=NB
@@ -2141,23 +2236,43 @@ END MODULE EDFTVAR_MODULE
 !
 !       == GATHER THE CURRENT ACTIVE SET (POSSIBLY SCATTERED ORIGINAL     ==
 !       == SLOTS) INTO CONTIGUOUS WORK COLUMNS 1:NACT.                    ==
+                                 CALL TIMING$CLOCKON('DAV:GATHER')
         DO K=1,NACT
           PB(:,:,K)=PSI(:,:,IACT(K))
           PRB(:,K,:)=PROJ(:,IACT(K),:)
           EPSACT(K)=EPS(IACT(K))
         END DO
+        IF(TDK) CALL GPU$TODEVC8(NG*NACT,PB)
+                                 CALL TIMING$CLOCKOFF('DAV:GATHER')
 !
 !       == APPLY H AND O TO THE ACTIVE SET ONLY -- THIS (AND THE          ==
 !       == CORRECTION-VECTOR STEP BELOW) IS WHERE LOCKING SHRINKS THE     ==
 !       == PER-SWEEP COST AS BANDS CONVERGE.                              ==
+                                 CALL TIMING$CLOCKON('DAV:HB')
+        IF(TDK) CALL WAVES$SETDEVKEEP(.TRUE.)
         CALL WAVES_HPSI(MAP,GSET,ISPIN,NGL,NDIM,NDIMD,NACT,NPRO,LMNXX,NAT &
        &                ,NRL,PB(:,:,1:NACT),V(1,ISPIN),R0 &
        &                ,PRB(:,1:NACT,:),DH,HB(:,:,1:NACT))
-        OB(:,:,1:NACT)=PB(:,:,1:NACT)
+        IF(TDK) THEN
+          CALL GPU$ZCOPYD(NG*NACT,PB,OB)
+        ELSE
+          OB(:,:,1:NACT)=PB(:,:,1:NACT)
+        END IF
         CALL WAVES_OPSI(NACT,NACT,NPRO,NAT,NGL,R0,PRB(:,1:NACT,:) &
      &                  ,OB(:,:,1:NACT))
+        IF(TDK) CALL WAVES$SETDEVKEEP(.FALSE.)
+                                 CALL TIMING$CLOCKOFF('DAV:HB')
 !
+                                 CALL TIMING$CLOCKON('DAV:RESID')
 !       == RESIDUALS (IN W) AND THEIR NORMS ================================
+        IF(TDK) THEN
+          CALL GPU$RESID(NG,NACT,EPSACT,HB,OB,W)
+          CALL PLANEWAVE$COLDOTDEV(NGL,NDIM,NACT,W,W,RNORMACT)
+          CALL MPE$COMBINE('K','+',RNORMACT(1:NACT))
+          DO K=1,NACT
+            RNORMACT(K)=SQRT(MAX(RNORMACT(K),0.D0))
+          END DO
+        ELSE
         DO K=1,NACT
           W(:,:,K)=HB(:,:,K)-CMPLX(EPSACT(K),0.D0,KIND=8)*OB(:,:,K)
           CALL PLANEWAVE$SCALARPRODUCT('',NGL,NDIM,1,W(:,:,K),1,W(:,:,K) &
@@ -2165,6 +2280,7 @@ END MODULE EDFTVAR_MODULE
           CALL MPE$COMBINE('K','+',CSCAL)
           RNORMACT(K)=SQRT(MAX(REAL(CSCAL(1,1),KIND=8),0.D0))
         END DO
+        END IF
 !
 !       == LOCK EVERY ACTIVE BAND THAT JUST DROPPED BELOW CONV: FREEZE IT  ==
 !       == (ITS PSI/EPS/PROJ ARE ALREADY CORRECT IN THE MAIN ARRAYS),      ==
@@ -2186,13 +2302,17 @@ END MODULE EDFTVAR_MODULE
             NNEW=NNEW+1
           ELSE
             NSURV=NSURV+1
+            ISRC(NSURV)=K
 !           == PRECONDITION (TETER/KRESSE) INTO D, COMPACTED ===============
+            IF(.NOT.TDK) THEN
             DO IDIMP=1,NDIM
               CALL CG_PRECONDITION_FULL(NGL,G2,PB(:,IDIMP,K),W(:,IDIMP,K) &
      &                                 ,D(:,IDIMP,NSURV))
             ENDDO
+            END IF
           END IF
         END DO
+        IF(TDK) CALL GPU$PRECOND(NG,NB,NSURV,ISRC,G2,PB,W,D)
 !       == STAGE THE NEW LOCKS' H/O IMAGES (W IS FREE NOW; D HAS NNEW     ==
 !       == FREE COLUMNS BEHIND THE NSURV CORRECTIONS) BEFORE COMPACTION   ==
 !       == MAY OVERWRITE THEM.                                            ==
@@ -2200,8 +2320,13 @@ END MODULE EDFTVAR_MODULE
         DO K=1,NACTOLD
           IF(.NOT.TLOCKNOW(K)) CYCLE
           J=J+1
+          IF(TDK) THEN
+            CALL GPU$ZCOPYD(NG,HB(:,:,K),W(:,:,J))
+            CALL GPU$ZCOPYD(NG,OB(:,:,K),D(:,:,NSURV+J))
+          ELSE
           W(:,:,J)=HB(:,:,K)
           D(:,:,NSURV+J)=OB(:,:,K)
+          END IF
           LOCKIDX(NLOCK+J)=IACTOLD(K)
         END DO
 !       == COMPACT THE SURVIVORS TO THE FRONT (IN PLACE, NEVER OVERWRITES ==
@@ -2212,21 +2337,35 @@ END MODULE EDFTVAR_MODULE
           IS=IS+1
           IACT(IS)=IACTOLD(K)
           IF(IS.EQ.K) CYCLE
+          IF(TDK) THEN
+            CALL GPU$ZCOPYD(NG,PB(:,:,K),PB(:,:,IS))
+            CALL GPU$ZCOPYD(NG,HB(:,:,K),HB(:,:,IS))
+            CALL GPU$ZCOPYD(NG,OB(:,:,K),OB(:,:,IS))
+          ELSE
           PB(:,:,IS)=PB(:,:,K)
           HB(:,:,IS)=HB(:,:,K)
           OB(:,:,IS)=OB(:,:,K)
+          END IF
           PRB(:,IS,:)=PRB(:,K,:)
         END DO
 !       == PLACE THE NEW LOCKS BEHIND THE OLD ONES: LOCK NUMBER L LIVES IN ==
 !       == COLUMN NB-L+1. PSI AND PROJ COME FROM THE FROZEN MAIN ARRAYS.   ==
         DO J=1,NNEW
           IC=NB-(NLOCK+J)+1
+          IF(TDK) THEN
+            CALL GPU$ZCOPYD(NG,W(:,:,J),HB(:,:,IC))
+            CALL GPU$ZCOPYD(NG,D(:,:,NSURV+J),OB(:,:,IC))
+            PB(:,:,IC)=PSI(:,:,LOCKIDX(NLOCK+J))
+            CALL GPU$TODEVC8(NG,PB(:,:,IC))
+          ELSE
           HB(:,:,IC)=W(:,:,J)
           OB(:,:,IC)=D(:,:,NSURV+J)
           PB(:,:,IC)=PSI(:,:,LOCKIDX(NLOCK+J))
+          END IF
           PRB(:,IC,:)=PROJ(:,LOCKIDX(NLOCK+J),:)
         END DO
         NLOCK=NLOCK+NNEW
+                                 CALL TIMING$CLOCKOFF('DAV:RESID')
         LB=NB-NLOCK+1
         NACT=NSURV
         IF(NACT.EQ.0) THEN
@@ -2234,22 +2373,72 @@ END MODULE EDFTVAR_MODULE
           EXIT
         END IF
 !
+                                 CALL TIMING$CLOCKON('DAV:HD')
 !       == H AND O ON THE CORRECTION VECTORS ===============================
+        IF(TDK) THEN
+          CALL WAVES$PROJECTIONSDEV(NAT,R0,NGL,NACT,NPRO,D,PD(:,1:NACT,:))
+          CALL MPE$COMBINE('K','+',PD(:,1:NACT,:))
+          CALL WAVES$SETDEVKEEP(.TRUE.)
+        ELSE
         CALL CG_PROJECTIONS(MAP,GSET,NAT,R0,NGL,NDIM,NACT,NPRO &
      &                         ,D(:,:,1:NACT),PD(:,1:NACT,:))
+        END IF
         CALL WAVES_HPSI(MAP,GSET,ISPIN,NGL,NDIM,NDIMD,NACT,NPRO,LMNXX,NAT &
        &                ,NRL,D(:,:,1:NACT),V(1,ISPIN),R0 &
        &                ,PD(:,1:NACT,:),DH,HD(:,:,1:NACT))
-        OD(:,:,1:NACT)=D(:,:,1:NACT)
+        IF(TDK) THEN
+          CALL GPU$ZCOPYD(NG*NACT,D,OD)
+        ELSE
+          OD(:,:,1:NACT)=D(:,:,1:NACT)
+        END IF
         CALL WAVES_OPSI(NACT,NACT,NPRO,NAT,NGL,R0,PD(:,1:NACT,:) &
      &                  ,OD(:,:,1:NACT))
+        IF(TDK) CALL WAVES$SETDEVKEEP(.FALSE.)
 !       == NORMS BEFORE ANY PROJECTION, TO DETECT CANCELLATION BELOW ======
+        IF(TDK) THEN
+          CALL PLANEWAVE$COLDOTDEV(NGL,NDIM,NACT,D,OD,DNORM0)
+          CALL MPE$COMBINE('K','+',DNORM0(1:NACT))
+          DO K=1,NACT
+            DNORM0(K)=MAX(DNORM0(K),0.D0)
+          END DO
+        ELSE
         DO K=1,NACT
           CALL PLANEWAVE$SCALARPRODUCT('',NGL,NDIM,1,D(:,:,K),1 &
      &              ,OD(:,:,K),CSCAL)
           CALL MPE$COMBINE('K','+',CSCAL)
           DNORM0(K)=MAX(REAL(CSCAL(1,1),KIND=8),0.D0)
         END DO
+        END IF
+                                 CALL TIMING$CLOCKOFF('DAV:HD')
+!
+!       == GPU BUILD (TRES): FROM HERE TO THE RITZ STEP PB,HB,OB,D,HD,OD ==
+!       == AND W LIVE ON THE DEVICE, AND EVERY OPERATION ON THEM UNTIL   ==
+!       == THEN RUNS THERE (ARGUMENT TDEV OF THE DAVIDSON_* HELPERS).    ==
+!       == ONLY THE COLUMNS IN USE ARE COPIED. THE REGION ENDS IN EVERY  ==
+!       == SWEEP BECAUSE THE HOST CODE ABOVE (HPSI, PRECONDITIONER,      ==
+!       == LOCKING) WORKS ON THE HOST COPIES.                            ==
+        IF(TRES.AND..NOT.TDK) THEN
+                                 CALL TIMING$CLOCKON('DAV:TODEV')
+          CALL GPU$CREATEC8(NG*NB,PB)
+          CALL GPU$CREATEC8(NG*NB,HB)
+          CALL GPU$CREATEC8(NG*NB,OB)
+          CALL GPU$CREATEC8(NG*NB,D)
+          CALL GPU$CREATEC8(NG*NB,HD)
+          CALL GPU$CREATEC8(NG*NB,OD)
+          CALL GPU$CREATEC8(NG*NB,W)
+          CALL GPU$TODEVC8(NG*NACT,PB)
+          CALL GPU$TODEVC8(NG*NACT,HB)
+          CALL GPU$TODEVC8(NG*NACT,OB)
+          IF(NLOCK.GT.0) THEN
+            CALL GPU$TODEVC8(NG*NLOCK,PB(:,:,LB:NB))
+            CALL GPU$TODEVC8(NG*NLOCK,HB(:,:,LB:NB))
+            CALL GPU$TODEVC8(NG*NLOCK,OB(:,:,LB:NB))
+          END IF
+          CALL GPU$TODEVC8(NG*NACT,D)
+          CALL GPU$TODEVC8(NG*NACT,HD)
+          CALL GPU$TODEVC8(NG*NACT,OD)
+                                 CALL TIMING$CLOCKOFF('DAV:TODEV')
+        END IF
 !
 !       ================================================================
 !       == ROBUST SUBSPACE (2026-09-23): O-ORTHOGONALIZE THE CORRECTION ==
@@ -2266,36 +2455,49 @@ END MODULE EDFTVAR_MODULE
 !       == RESIDUAL-NORM DEFLATION (WHICH STOPPED ALL REFINEMENT BELOW   ==
 !       == THAT RESIDUAL AND TRAPPED COLD STARTS IN EXCITED STATES).     ==
 !       ================================================================
+                                 CALL TIMING$CLOCKON('DAV:ORTHO')
         DO IPASS=1,2
           IF(NLOCK.GT.0) THEN
-            CALL PLANEWAVE$SCALARPRODUCT('',NGL,NDIM,NLOCK,PB(:,:,LB:NB) &
+            CALL DAVIDSON_SCALARPRODUCT(TRES,NGL,NDIM,NLOCK,PB(:,:,LB:NB) &
        &              ,NACT,OD(:,:,1:NACT),SLOCK(1:NLOCK,1:NACT))
             CALL MPE$COMBINE('K','+',SLOCK(1:NLOCK,1:NACT))
-            CALL DAVIDSON_SUBTRACT(NG,NLOCK,NACT,SLOCK(1:NLOCK,1:NACT) &
+            CALL DAVIDSON_SUBTRACT(TRES,NG,NLOCK,NACT,SLOCK(1:NLOCK,1:NACT) &
        &              ,PB(:,:,LB:NB),HB(:,:,LB:NB),OB(:,:,LB:NB) &
        &              ,D(:,:,1:NACT),HD(:,:,1:NACT),OD(:,:,1:NACT))
+            IF(GPU$USE('PMIX',NDIM*NPRO,NACT,NLOCK)) THEN
+              CALL GPU$PROJMIX(NDIM,NB,NPRO,PRB,LB-1,NLOCK,SLOCK,NB,0,PD,NACT &
+     &                        ,-1.D0,.FALSE.)
+            ELSE
             DO K=1,NACT
               DO IC=1,NLOCK
                 PD(:,K,:)=PD(:,K,:)-PRB(:,LB+IC-1,:)*SLOCK(IC,K)
               END DO
             END DO
+            END IF
           END IF
-          CALL PLANEWAVE$SCALARPRODUCT('',NGL,NDIM,NACT,PB(:,:,1:NACT) &
+          CALL DAVIDSON_SCALARPRODUCT(TRES,NGL,NDIM,NACT,PB(:,:,1:NACT) &
      &              ,NACT,OD(:,:,1:NACT),SACT(1:NACT,1:NACT))
           CALL MPE$COMBINE('K','+',SACT(1:NACT,1:NACT))
-          CALL DAVIDSON_SUBTRACT(NG,NACT,NACT,SACT(1:NACT,1:NACT) &
+          CALL DAVIDSON_SUBTRACT(TRES,NG,NACT,NACT,SACT(1:NACT,1:NACT) &
        &            ,PB(:,:,1:NACT),HB(:,:,1:NACT),OB(:,:,1:NACT) &
        &            ,D(:,:,1:NACT),HD(:,:,1:NACT),OD(:,:,1:NACT))
+          IF(GPU$USE('PMIX',NDIM*NPRO,NACT,NACT)) THEN
+            CALL GPU$PROJMIX(NDIM,NB,NPRO,PRB,0,NACT,SACT,NB,0,PD,NACT &
+     &                      ,-1.D0,.FALSE.)
+          ELSE
           DO K=1,NACT
             DO IC=1,NACT
               PD(:,K,:)=PD(:,K,:)-PRB(:,IC,:)*SACT(IC,K)
             END DO
           END DO
+          END IF
         END DO
+                                 CALL TIMING$CLOCKOFF('DAV:ORTHO')
 !
+                                 CALL TIMING$CLOCKON('DAV:CANON')
 !       == NORMALIZE; DROP DIRECTIONS THAT CANCELLED ALMOST COMPLETELY   ==
 !       == (WHAT IS LEFT OF THEM IS ROUNDING NOISE, NOT A DIRECTION)     ==
-        CALL PLANEWAVE$SCALARPRODUCT('',NGL,NDIM,NACT,D(:,:,1:NACT) &
+        CALL DAVIDSON_SCALARPRODUCT(TRES,NGL,NDIM,NACT,D(:,:,1:NACT) &
      &            ,NACT,OD(:,:,1:NACT),RNORMMAT(1:NACT,1:NACT))
         CALL MPE$COMBINE('K','+',RNORMMAT(1:NACT,1:NACT))
         NGOOD=0
@@ -2335,28 +2537,34 @@ END MODULE EDFTVAR_MODULE
         NGOOD=NKEEP
         IF(NGOOD.GT.0) THEN
           TMAT(1:NACT,1:NGOOD)=CMAT(1:NACT,1:NGOOD)
-          CALL DAVIDSON_TRANSFORM(NG,NACT,NGOOD,TMAT(1:NACT,1:NGOOD) &
+          CALL DAVIDSON_TRANSFORM(TRES,NG,NACT,NGOOD,TMAT(1:NACT,1:NGOOD) &
        &                          ,D(:,:,1:NACT),W(:,:,1:NGOOD))
-          CALL DAVIDSON_TRANSFORM(NG,NACT,NGOOD,TMAT(1:NACT,1:NGOOD) &
+          CALL DAVIDSON_TRANSFORM(TRES,NG,NACT,NGOOD,TMAT(1:NACT,1:NGOOD) &
        &                          ,HD(:,:,1:NACT),W(:,:,1:NGOOD))
-          CALL DAVIDSON_TRANSFORM(NG,NACT,NGOOD,TMAT(1:NACT,1:NGOOD) &
+          CALL DAVIDSON_TRANSFORM(TRES,NG,NACT,NGOOD,TMAT(1:NACT,1:NGOOD) &
        &                          ,OD(:,:,1:NACT),W(:,:,1:NGOOD))
+          IF(GPU$USE('PMIX',NDIM*NPRO,NGOOD,NACT)) THEN
+            CALL GPU$PROJMIX(NDIM,NB,NPRO,PD,0,NACT,TMAT,NB,0,PWORK,NGOOD &
+     &                      ,1.D0,.TRUE.)
+          ELSE
           DO K=1,NGOOD
             PWORK(:,K,:)=(0.D0,0.D0)
             DO IC=1,NACT
               PWORK(:,K,:)=PWORK(:,K,:)+PD(:,IC,:)*TMAT(IC,K)
             END DO
           END DO
+          END IF
           PD(:,1:NGOOD,:)=PWORK(:,1:NGOOD,:)
         END IF
+                                 CALL TIMING$CLOCKOFF('DAV:CANON')
 !
 !       == RAYLEIGH-RITZ IN THE BASIS [PB(1:NACT),D(1:NGOOD)], ASSEMBLED ==
 !       == BLOCKWISE                                                     ==
         NTOT=NACT+NGOOD
-        CALL DAVIDSON_SUBMATRIX(NGL,NDIM,NACT,NGOOD,PB(:,:,1:NACT) &
+        CALL DAVIDSON_SUBMATRIX(TRES,NGL,NDIM,NACT,NGOOD,PB(:,:,1:NACT) &
      &          ,D(:,:,1:MAX(NGOOD,1)),HB(:,:,1:NACT),HD(:,:,1:MAX(NGOOD,1)) &
      &          ,SUBH(1:NTOT,1:NTOT))
-        CALL DAVIDSON_SUBMATRIX(NGL,NDIM,NACT,NGOOD,PB(:,:,1:NACT) &
+        CALL DAVIDSON_SUBMATRIX(TRES,NGL,NDIM,NACT,NGOOD,PB(:,:,1:NACT) &
      &          ,D(:,:,1:MAX(NGOOD,1)),OB(:,:,1:NACT),OD(:,:,1:MAX(NGOOD,1)) &
      &          ,SUBO(1:NTOT,1:NTOT))
 
@@ -2380,14 +2588,16 @@ END MODULE EDFTVAR_MODULE
           END DO
         END IF
 
+                                 CALL TIMING$CLOCKON('DAV:SUBEIG')
         CALL LIB$GENERALEIGENVALUEC8(NTOT,SUBH(1:NTOT,1:NTOT) &
      &            ,SUBO(1:NTOT,1:NTOT),SUBEPS(1:NTOT),SUBVEC(1:NTOT,1:NTOT))
+                                 CALL TIMING$CLOCKOFF('DAV:SUBEIG')
 
         IF(TDAVCONDDIAG) THEN
 !         == SUBO'S OWN EIGENVALUES (CONDITION NUMBER OF THE TRIAL BASIS'   ==
 !         == OVERLAP MATRIX). SUBO WAS OVERWRITTEN BY THE SOLVER, SO IT IS  ==
 !         == REBUILT HERE (DIAGNOSTIC ONLY).                                ==
-          CALL DAVIDSON_SUBMATRIX(NGL,NDIM,NACT,NGOOD,PB(:,:,1:NACT) &
+          CALL DAVIDSON_SUBMATRIX(TRES,NGL,NDIM,NACT,NGOOD,PB(:,:,1:NACT) &
      &          ,D(:,:,1:MAX(NGOOD,1)),OB(:,:,1:NACT),OD(:,:,1:MAX(NGOOD,1)) &
      &          ,SUBO(1:NTOT,1:NTOT))
           ALLOCATE(SOIDENT(NTOT,NTOT));ALLOCATE(SOVEC(NTOT,NTOT))
@@ -2409,7 +2619,28 @@ END MODULE EDFTVAR_MODULE
 !       == RAYLEIGH-RITZ CONTRACTION BACK TO NACT: THE LOWEST NACT        ==
 !       == EIGENPAIRS BECOME THE NEW ACTIVE BANDS, SCATTERED BACK INTO    ==
 !       == THEIR ORIGINAL BAND SLOTS (IACT) OF THE MAIN ARRAYS.           ==
+                                 CALL TIMING$CLOCKON('DAV:RITZ')
         TMAT(1:NACT,1:NACT)=SUBVEC(1:NACT,1:NACT)
+        IF(TRES) THEN
+!         == ON THE DEVICE; THEN ONLY THE NEW BANDS RETURN TO THE HOST ==
+          CALL GPU$ZGEMM('N','N',NG,NACT,NACT,(1.D0,0.D0),PB,NG &
+     &                  ,TMAT(1:NACT,1:NACT),NACT,(0.D0,0.D0),W,NG)
+          IF(NGOOD.GT.0) THEN
+            CMAT(1:NGOOD,1:NACT)=SUBVEC(NACT+1:NTOT,1:NACT)
+            CALL GPU$ZGEMM('N','N',NG,NACT,NGOOD,(1.D0,0.D0),D,NG &
+     &                    ,CMAT(1:NGOOD,1:NACT),NGOOD,(1.D0,0.D0),W,NG)
+          END IF
+          CALL GPU$TOHOSTC8(NG*NACT,W)
+          IF(.NOT.TDK) THEN
+          CALL GPU$DROPC8(NG*NB,PB)
+          CALL GPU$DROPC8(NG*NB,HB)
+          CALL GPU$DROPC8(NG*NB,OB)
+          CALL GPU$DROPC8(NG*NB,D)
+          CALL GPU$DROPC8(NG*NB,HD)
+          CALL GPU$DROPC8(NG*NB,OD)
+          CALL GPU$DROPC8(NG*NB,W)
+          END IF
+        ELSE
         CALL LIB$MATMULC8(NG,NACT,NACT,PB(:,:,1:NACT),TMAT(1:NACT,1:NACT) &
      &                   ,W(:,:,1:NACT))
         IF(NGOOD.GT.0) THEN
@@ -2417,6 +2648,15 @@ END MODULE EDFTVAR_MODULE
           CALL LIB$ADDPRODUCTC8(.FALSE.,NG,NGOOD,NACT,D(:,:,1:NGOOD) &
      &                         ,CMAT(1:NGOOD,1:NACT),W(:,:,1:NACT))
         END IF
+        END IF
+        IF(GPU$USE('PMIX',NDIM*NPRO,NACT,NACT+NGOOD)) THEN
+!         == SAME ORDER PER ELEMENT: FIRST THE NACT PRB TERMS, THEN THE  ==
+!         == NGOOD PD TERMS                                              ==
+          CALL GPU$PROJMIX(NDIM,NB,NPRO,PRB,0,NACT,SUBVEC,2*NB,0,PWORK,NACT &
+     &                    ,1.D0,.TRUE.)
+          IF(NGOOD.GT.0) CALL GPU$PROJMIX(NDIM,NB,NPRO,PD,0,NGOOD,SUBVEC,2*NB &
+     &                    ,NACT,PWORK,NACT,1.D0,.FALSE.)
+        ELSE
         DO K=1,NACT
           PWORK(:,K,:)=(0.D0,0.D0)
           DO IC=1,NACT
@@ -2426,12 +2666,23 @@ END MODULE EDFTVAR_MODULE
             PWORK(:,K,:)=PWORK(:,K,:)+PD(:,IC,:)*SUBVEC(NACT+IC,K)
           END DO
         END DO
+        END IF
         DO K=1,NACT
           PSI(:,:,IACT(K))=W(:,:,K)
           PROJ(:,IACT(K),:)=PWORK(:,K,:)
           EPS(IACT(K))=SUBEPS(K)
         END DO
+                                 CALL TIMING$CLOCKOFF('DAV:RITZ')
       END DO
+      IF(TDK) THEN
+        CALL GPU$DROPC8(NG*NB,PB)
+        CALL GPU$DROPC8(NG*NB,HB)
+        CALL GPU$DROPC8(NG*NB,OB)
+        CALL GPU$DROPC8(NG*NB,D)
+        CALL GPU$DROPC8(NG*NB,HD)
+        CALL GPU$DROPC8(NG*NB,OD)
+        CALL GPU$DROPC8(NG*NB,W)
+      END IF
 
       DEALLOCATE(PB,HB,OB,D,HD,OD,W,PRB,PD,PWORK)
       DEALLOCATE(EPSACT,RNORMACT)
@@ -2441,12 +2692,14 @@ END MODULE EDFTVAR_MODULE
       END SUBROUTINE DAVIDSON_BLOCK_SWEEP
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
-      SUBROUTINE DAVIDSON_SUBTRACT(NG,NB1,NB2,S,P,HP,OP,D,HD,OD)
+      SUBROUTINE DAVIDSON_SUBTRACT(TDEV,NG,NB1,NB2,S,P,HP,OP,D,HD,OD)
 !     ******************************************************************
 !     ** D <- D - P*S, AND THE SAME FOR THE H AND O IMAGES             **
 !     ** (P: NB1 VECTORS, D: NB2 VECTORS, S: NB1 X NB2)                **
+!     ** TDEV: THE VECTORS ARE ON THE DEVICE (GPU BUILD ONLY)          **
 !     ******************************************************************
       IMPLICIT NONE
+      LOGICAL(4),INTENT(IN)    :: TDEV
       INTEGER(4),INTENT(IN)    :: NG,NB1,NB2
       COMPLEX(8),INTENT(IN)    :: S(NB1,NB2)
       COMPLEX(8),INTENT(IN)    :: P(NG,NB1),HP(NG,NB1),OP(NG,NB1)
@@ -2454,63 +2707,112 @@ END MODULE EDFTVAR_MODULE
       COMPLEX(8),ALLOCATABLE   :: MS(:,:)
 !     ******************************************************************
       IF(NB1.LT.1.OR.NB2.LT.1) RETURN
+                                 CALL TIMING$CLOCKON('DAV:SUBTRACT')
       ALLOCATE(MS(NB1,NB2))
       MS(:,:)=-S(:,:)
+      IF(TDEV) THEN
+        CALL GPU$ZGEMM('N','N',NG,NB2,NB1,(1.D0,0.D0),P,NG,MS,NB1 &
+     &                ,(1.D0,0.D0),D,NG)
+        CALL GPU$ZGEMM('N','N',NG,NB2,NB1,(1.D0,0.D0),HP,NG,MS,NB1 &
+     &                ,(1.D0,0.D0),HD,NG)
+        CALL GPU$ZGEMM('N','N',NG,NB2,NB1,(1.D0,0.D0),OP,NG,MS,NB1 &
+     &                ,(1.D0,0.D0),OD,NG)
+        DEALLOCATE(MS)
+                                 CALL TIMING$CLOCKOFF('DAV:SUBTRACT')
+        RETURN
+      END IF
       CALL LIB$ADDPRODUCTC8(.FALSE.,NG,NB1,NB2,P,MS,D)
       CALL LIB$ADDPRODUCTC8(.FALSE.,NG,NB1,NB2,HP,MS,HD)
       CALL LIB$ADDPRODUCTC8(.FALSE.,NG,NB1,NB2,OP,MS,OD)
       DEALLOCATE(MS)
+                                 CALL TIMING$CLOCKOFF('DAV:SUBTRACT')
       RETURN
       END SUBROUTINE DAVIDSON_SUBTRACT
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
-      SUBROUTINE DAVIDSON_TRANSFORM(NG,NB1,NB2,T,X,WORK)
+      SUBROUTINE DAVIDSON_TRANSFORM(TDEV,NG,NB1,NB2,T,X,WORK)
 !     ******************************************************************
 !     ** X(:,1:NB2) <- X(:,1:NB1)*T, USING WORK AS SCRATCH (NB2<=NB1)  **
+!     ** TDEV: X AND WORK ARE ON THE DEVICE (GPU BUILD ONLY)           **
 !     ******************************************************************
       IMPLICIT NONE
+      LOGICAL(4),INTENT(IN)    :: TDEV
       INTEGER(4),INTENT(IN)    :: NG,NB1,NB2
       COMPLEX(8),INTENT(IN)    :: T(NB1,NB2)
       COMPLEX(8),INTENT(INOUT) :: X(NG,NB1)
       COMPLEX(8),INTENT(OUT)   :: WORK(NG,NB2)
 !     ******************************************************************
+                                 CALL TIMING$CLOCKON('DAV:TRANSFORM')
+      IF(TDEV) THEN
+        CALL GPU$ZGEMM('N','N',NG,NB2,NB1,(1.D0,0.D0),X,NG,T,NB1 &
+     &                ,(0.D0,0.D0),WORK,NG)
+        CALL GPU$ZCOPYD(NG*NB2,WORK,X)
+                                 CALL TIMING$CLOCKOFF('DAV:TRANSFORM')
+        RETURN
+      END IF
       CALL LIB$MATMULC8(NG,NB1,NB2,X,T,WORK)
       X(:,1:NB2)=WORK(:,:)
+                                 CALL TIMING$CLOCKOFF('DAV:TRANSFORM')
       RETURN
       END SUBROUTINE DAVIDSON_TRANSFORM
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
-      SUBROUTINE DAVIDSON_SUBMATRIX(NGL,NDIM,NA,ND,PA,PD,XA,XD,SUB)
+      SUBROUTINE DAVIDSON_SUBMATRIX(TDEV,NGL,NDIM,NA,ND,PA,PD,XA,XD,SUB)
 !     ******************************************************************
 !     ** SUB=<[PA,PD]|[XA,XD]> ASSEMBLED FROM FOUR BLOCKS, WHERE X IS  **
 !     ** H|PSI> OR O|PSI> OF THE EXTENDED BASIS [PA(1:NA),PD(1:ND)]    **
+!     ** TDEV: THE VECTORS ARE ON THE DEVICE (GPU BUILD ONLY)          **
 !     ******************************************************************
       USE MPE_MODULE
       IMPLICIT NONE
+      LOGICAL(4),INTENT(IN)  :: TDEV
       INTEGER(4),INTENT(IN)  :: NGL,NDIM,NA,ND
       COMPLEX(8),INTENT(IN)  :: PA(NGL,NDIM,NA),XA(NGL,NDIM,NA)
       COMPLEX(8),INTENT(IN)  :: PD(NGL,NDIM,*),XD(NGL,NDIM,*)
       COMPLEX(8),INTENT(OUT) :: SUB(NA+ND,NA+ND)
       COMPLEX(8),ALLOCATABLE :: BLK(:,:)
 !     ******************************************************************
+                                 CALL TIMING$CLOCKON('DAV:SUBMATRIX')
       ALLOCATE(BLK(NA+ND,NA+ND))
-      CALL PLANEWAVE$SCALARPRODUCT('',NGL,NDIM,NA,PA,NA,XA,BLK(1:NA,1:NA))
+      CALL DAVIDSON_SCALARPRODUCT(TDEV,NGL,NDIM,NA,PA,NA,XA,BLK(1:NA,1:NA))
       SUB(1:NA,1:NA)=BLK(1:NA,1:NA)
       IF(ND.GT.0) THEN
-        CALL PLANEWAVE$SCALARPRODUCT('',NGL,NDIM,NA,PA,ND,XD(:,:,1:ND) &
+        CALL DAVIDSON_SCALARPRODUCT(TDEV,NGL,NDIM,NA,PA,ND,XD(:,:,1:ND) &
      &                              ,BLK(1:NA,1:ND))
         SUB(1:NA,NA+1:NA+ND)=BLK(1:NA,1:ND)
-        CALL PLANEWAVE$SCALARPRODUCT('',NGL,NDIM,ND,PD(:,:,1:ND),NA,XA &
+        CALL DAVIDSON_SCALARPRODUCT(TDEV,NGL,NDIM,ND,PD(:,:,1:ND),NA,XA &
      &                              ,BLK(1:ND,1:NA))
         SUB(NA+1:NA+ND,1:NA)=BLK(1:ND,1:NA)
-        CALL PLANEWAVE$SCALARPRODUCT('',NGL,NDIM,ND,PD(:,:,1:ND),ND &
+        CALL DAVIDSON_SCALARPRODUCT(TDEV,NGL,NDIM,ND,PD(:,:,1:ND),ND &
      &                              ,XD(:,:,1:ND),BLK(1:ND,1:ND))
         SUB(NA+1:NA+ND,NA+1:NA+ND)=BLK(1:ND,1:ND)
       END IF
       CALL MPE$COMBINE('K','+',SUB)
       DEALLOCATE(BLK)
+                                 CALL TIMING$CLOCKOFF('DAV:SUBMATRIX')
       RETURN
       END SUBROUTINE DAVIDSON_SUBMATRIX
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE DAVIDSON_SCALARPRODUCT(TDEV,NGL,NDIM,N1,F1,N2,F2,MAT)
+!     ******************************************************************
+!     ** MAT=<F1|F2> (PLANEWAVE$SCALARPRODUCT WITH ID=''). TDEV: F1   **
+!     ** AND F2 ARE ON THE DEVICE (GPU BUILD ONLY)                     **
+!     ******************************************************************
+      IMPLICIT NONE
+      LOGICAL(4),INTENT(IN)  :: TDEV
+      INTEGER(4),INTENT(IN)  :: NGL,NDIM,N1,N2
+      COMPLEX(8),INTENT(IN)  :: F1(NGL,NDIM,N1)
+      COMPLEX(8),INTENT(IN)  :: F2(NGL,NDIM,N2)
+      COMPLEX(8),INTENT(OUT) :: MAT(N1,N2)
+!     ******************************************************************
+      IF(TDEV) THEN
+        CALL PLANEWAVE$SCALARPRODUCTDEV(NGL,NDIM,N1,F1,N2,F2,MAT)
+      ELSE
+        CALL PLANEWAVE$SCALARPRODUCT('',NGL,NDIM,N1,F1,N2,F2,MAT)
+      END IF
+      RETURN
+      END SUBROUTINE DAVIDSON_SCALARPRODUCT
 !
 !     ..................................................................
       SUBROUTINE RMM$STATE_BY_BLOCK(NRL_,NDIMD_,V_,CONV,NAT_,LMNXX_,DH_)
@@ -2572,9 +2874,10 @@ END MODULE EDFTVAR_MODULE
 !           == ARRAYS, REPACK BEFORE RETURNING.                            ==
             ALLOCATE(PSIU(NGL,NDIM,NB))
             ALLOCATE(PROJU(NDIM,NB,NPRO))
-            TREALSUB=(NB.NE.NBH)
+            TREALSUB=(NB.NE.NBH).OR.GSET%TSUPER
             IF(NB.EQ.NBH) THEN
                PSIU=THIS%PSI0
+               CALL PLANEWAVE$GAMMAREAL(NGL,NDIM*NB,PSIU)
             ELSE
                CALL CG_UNPACKSUPER(NGL,NDIM,NB,NBH,THIS%PSI0,PSIU)
             END IF
@@ -2667,6 +2970,12 @@ END MODULE EDFTVAR_MODULE
       COMPLEX(8)               :: CSCAL(1,1)
       INTEGER(4)               :: NACT
       INTEGER(4) ,ALLOCATABLE  :: IACT(:)
+      LOGICAL(4) ,EXTERNAL     :: GPU$USE,WAVES$DEVHPSIOK
+      LOGICAL(4)               :: TDK  ! GPU BUILD: BLOCK STAYS ON THE DEVICE
+      INTEGER(4) ,ALLOCATABLE  :: ISRC(:)
+      REAL(8)    ,ALLOCATABLE  :: EPSK(:),RTMP(:)
+      REAL(8)    ,ALLOCATABLE  :: BMATD(:,:,:),ALPHA(:,:)
+      INTEGER(4)               :: NG
 !     ******************************************************************
       TCONV=.FALSE.
       IF(NB.LT.1) RETURN
@@ -2691,6 +3000,32 @@ END MODULE EDFTVAR_MODULE
       ALLOCATE(HNEW(NGL,NDIM,NSIM)); ALLOCATE(ONEW(NGL,NDIM,NSIM))
       ALLOCATE(RNORM(NSIM))
       ALLOCATE(IACT(NSIM))
+!
+!     == TDK (GPU BUILD, NDIM=1, NO TAU TERM): THE HISTORY AND          ==
+!     == WORK ARRAYS OF A BLOCK STAY ON THE DEVICE. H, O, THE RESIDUALS,  ==
+!     == THE DIIS OVERLAPS AND EXTRAPOLATION, THE PRECONDITIONER AND THE  ==
+!     == PROJECTIONS RUN THERE. THE BLOCK GOES UP ONCE AND ITS FINAL      ==
+!     == VECTORS COME BACK ONCE. THE HOST COPIES OF THESE ARRAYS ARE THEN ==
+!     == NOT KEPT CURRENT. ALWAYS .FALSE. IN CPU BUILDS.                  ==
+      NG=NGL*NDIM
+      TDK=GPU$USE('DRES',NG,NSIM,0)
+      IF(TDK) TDK=WAVES$DEVHPSIOK(NGL,NDIM,NSIM)
+      IF(TDK) THEN
+        ALLOCATE(ISRC(NSIM),EPSK(NSIM),RTMP(NSIM))
+        ALLOCATE(BMATD(NHISTX,NHISTX,NSIM),ALPHA(NHISTX,NSIM))
+        DO K=1,NSIM
+          ISRC(K)=K
+        END DO
+        CALL GPU$CREATEC8(NG*NSIM*NHISTX,XHIST)
+        CALL GPU$CREATEC8(NG*NSIM*NHISTX,RHIST)
+        CALL GPU$CREATEC8(NG*NSIM,XCUR)
+        CALL GPU$CREATEC8(NG*NSIM,RCUR)
+        CALL GPU$CREATEC8(NG*NSIM,XDIIS)
+        CALL GPU$CREATEC8(NG*NSIM,RDIIS)
+        CALL GPU$CREATEC8(NG*NSIM,PHI)
+        CALL GPU$CREATEC8(NG*NSIM,HNEW)
+        CALL GPU$CREATEC8(NG*NSIM,ONEW)
+      END IF
 
 !     == SEED EPS WITH A REAL RAYLEIGH-RITZ ESTIMATE (SAME PLACEHOLDER-    ==
 !     == SEEDING FIX AS DAVIDSON_BLOCK_SWEEP -- SEE ITS HEADER COMMENT:    ==
@@ -2704,6 +3039,24 @@ END MODULE EDFTVAR_MODULE
 !       == HISTORY ENTRY 0 = THE CURRENT (JUST ROTATED) TRIAL VECTORS.     ==
         XHIST(:,:,1:NBL,0)=PSI(:,:,IB0:IB0+NBL-1)
         PROJCUR(:,1:NBL,:)=PROJ(:,IB0:IB0+NBL-1,:)
+        IF(TDK) THEN
+          CALL GPU$TODEVC8(NG*NBL,XHIST)
+          CALL WAVES$SETDEVKEEP(.TRUE.)
+          CALL WAVES_HPSI(MAP,GSET,ISPIN,NGL,NDIM,NDIMD,NBL,NPRO,LMNXX,NAT &
+     &                    ,NRL,XHIST(:,:,1:NBL,0),V(1,ISPIN),R0 &
+     &                    ,PROJCUR(:,1:NBL,:),DH,HNEW(:,:,1:NBL))
+          CALL GPU$ZCOPYD(NG*NBL,XHIST,ONEW)
+          CALL WAVES_OPSI(NBL,NBL,NPRO,NAT,NGL,R0,PROJCUR(:,1:NBL,:) &
+     &                    ,ONEW(:,:,1:NBL))
+          CALL WAVES$SETDEVKEEP(.FALSE.)
+          EPSK(1:NBL)=EPS(IB0:IB0+NBL-1)
+          CALL GPU$RESID(NG,NBL,EPSK,HNEW,ONEW,RHIST)
+          CALL PLANEWAVE$COLDOTDEV(NGL,NDIM,NBL,RHIST,RHIST,RNORM)
+          CALL MPE$COMBINE('K','+',RNORM(1:NBL))
+          DO L=1,NBL
+            RNORM(L)=SQRT(MAX(RNORM(L),0.D0))
+          END DO
+        ELSE
         CALL WAVES_HPSI(MAP,GSET,ISPIN,NGL,NDIM,NDIMD,NBL,NPRO,LMNXX,NAT &
      &                  ,NRL,XHIST(:,:,1:NBL,0),V(1,ISPIN),R0 &
      &                  ,PROJCUR(:,1:NBL,:),DH,HNEW(:,:,1:NBL))
@@ -2717,6 +3070,7 @@ END MODULE EDFTVAR_MODULE
           CALL MPE$COMBINE('K','+',CSCAL)
           RNORM(L)=SQRT(MAX(REAL(CSCAL(1,1),KIND=8),0.D0))
         END DO
+        END IF
         NHIST(1:NBL)=1  ! ONE ENTRY (INDEX 0) STORED SO FAR, FOR EVERY BAND
         TACTIVE(1:NBL)=(RNORM(1:NBL).GE.CONV)
 
@@ -2729,6 +3083,56 @@ END MODULE EDFTVAR_MODULE
             END IF
           END DO
           IF(NACT.EQ.0) EXIT
+
+          IF(TDK) THEN
+            CALL PLANEWAVE$RMMBMATDEV(NGL,NSIM,NHISTX,NACT,IACT,NHIST,RHIST &
+     &                               ,BMATD)
+            CALL MPE$COMBINE('K','+',BMATD(:,:,1:NACT))
+            DO K=1,NACT
+              CALL RMM_DIIS_ALPHA(NHIST(IACT(K)),NHISTX,BMATD(:,:,K) &
+     &                           ,ALPHA(:,K))
+            END DO
+            CALL GPU$RMMCOMB(NG,NSIM,NHISTX,NACT,IACT,NHIST,ALPHA,XHIST,RHIST &
+     &                      ,XDIIS,RDIIS)
+            CALL GPU$PRECOND(NG,NSIM,NACT,ISRC,G2,XDIIS,RDIIS,PHI)
+            CALL GPU$ZSUBD(NG*NACT,XDIIS,PHI,XCUR)
+            CALL WAVES$PROJECTIONSDEV(NAT,R0,NGL,NACT,NPRO,XCUR &
+     &                               ,PROJCUR(:,1:NACT,:))
+            CALL MPE$COMBINE('K','+',PROJCUR(:,1:NACT,:))
+            CALL WAVES$SETDEVKEEP(.TRUE.)
+            CALL WAVES_HPSI(MAP,GSET,ISPIN,NGL,NDIM,NDIMD,NACT,NPRO,LMNXX &
+     &                    ,NAT,NRL,XCUR(:,:,1:NACT),V(1,ISPIN),R0 &
+     &                    ,PROJCUR(:,1:NACT,:),DH,HNEW(:,:,1:NACT))
+            CALL GPU$ZCOPYD(NG*NACT,XCUR,ONEW)
+            CALL WAVES_OPSI(NACT,NACT,NPRO,NAT,NGL,R0,PROJCUR(:,1:NACT,:) &
+     &                    ,ONEW(:,:,1:NACT))
+            CALL WAVES$SETDEVKEEP(.FALSE.)
+            DO K=1,NACT
+              EPSK(K)=EPS(IB0+IACT(K)-1)
+            END DO
+            CALL GPU$RESID(NG,NACT,EPSK,HNEW,ONEW,RCUR)
+            CALL PLANEWAVE$COLDOTDEV(NGL,NDIM,NACT,RCUR,RCUR,RTMP)
+            CALL MPE$COMBINE('K','+',RTMP(1:NACT))
+            DO K=1,NACT
+              L=IACT(K)
+              RNORM(L)=SQRT(MAX(RTMP(K),0.D0))
+              IF(NHIST(L).GE.NHISTX) THEN
+                DO IH=0,NHISTX-2
+                  CALL GPU$ZCOPYD(NG,XHIST(:,:,L,IH+1),XHIST(:,:,L,IH))
+                  CALL GPU$ZCOPYD(NG,RHIST(:,:,L,IH+1),RHIST(:,:,L,IH))
+                END DO
+                CALL GPU$ZCOPYD(NG,XCUR(:,:,K),XHIST(:,:,L,NHISTX-1))
+                CALL GPU$ZCOPYD(NG,RCUR(:,:,K),RHIST(:,:,L,NHISTX-1))
+              ELSE
+                CALL GPU$ZCOPYD(NG,XCUR(:,:,K),XHIST(:,:,L,NHIST(L)))
+                CALL GPU$ZCOPYD(NG,RCUR(:,:,K),RHIST(:,:,L,NHIST(L)))
+                NHIST(L)=NHIST(L)+1
+              END IF
+              PROJ(:,IB0+L-1,:)=PROJCUR(:,K,:)
+              IF(RNORM(L).LT.CONV) TACTIVE(L)=.FALSE.
+            END DO
+            CYCLE
+          END IF
 
 !         == PER-BAND DIIS EXTRAPOLATION OVER THIS BAND'S OWN HISTORY SO  ==
 !         == FAR (TINY, NOT A HOT SPOT -- SEE HEADER COMMENT).            ==
@@ -2787,6 +3191,15 @@ END MODULE EDFTVAR_MODULE
             IF(RNORM(L).LT.CONV) TACTIVE(L)=.FALSE.
           END DO
         END DO
+        IF(TDK) THEN
+!         == THE LATEST HISTORY ENTRY OF EACH BAND IS ITS FINAL VECTOR     ==
+!         == (THE HOST PATH COPIES XCUR TO PSI WHEN IT STORES IT THERE)    ==
+          DO L=1,NBL
+            IH=NHIST(L)-1
+            CALL GPU$TOHOSTC8(NG,XHIST(:,:,L,IH))
+            PSI(:,:,IB0+L-1)=XHIST(:,:,L,IH)
+          END DO
+        END IF
         IF(ANY(TACTIVE(1:NBL))) TCONV=.FALSE.
       END DO
 
@@ -2794,6 +3207,19 @@ END MODULE EDFTVAR_MODULE
 !     == GENERALLY NOT MUTUALLY ORTHONORMAL -- ROTATE THEM BACK INTO A    ==
 !     == PROPER ORTHONORMAL, ENERGY-ORDERED SET (REUSES THE SAME,         ==
 !     == ALREADY-VALIDATED ROUTINE DAVIDSON USES FOR ITS OWN CONTRACTION).==
+      IF(TDK) THEN
+        CALL GPU$DROPC8(NG*NSIM*NHISTX,XHIST)
+        CALL GPU$DROPC8(NG*NSIM*NHISTX,RHIST)
+        CALL GPU$DROPC8(NG*NSIM,XCUR)
+        CALL GPU$DROPC8(NG*NSIM,RCUR)
+        CALL GPU$DROPC8(NG*NSIM,XDIIS)
+        CALL GPU$DROPC8(NG*NSIM,RDIIS)
+        CALL GPU$DROPC8(NG*NSIM,PHI)
+        CALL GPU$DROPC8(NG*NSIM,HNEW)
+        CALL GPU$DROPC8(NG*NSIM,ONEW)
+        DEALLOCATE(ISRC,EPSK,RTMP,BMATD,ALPHA)
+      END IF
+
       CALL CG_SUBSPACEROTATE(NGL,NDIM,NB,NB,NPRO,R0,PSI,PROJ,EPS)
 
       DEALLOCATE(NHIST,TACTIVE)
@@ -2868,6 +3294,43 @@ END MODULE EDFTVAR_MODULE
       END DO
       RETURN
       END SUBROUTINE RMM_DIIS_COEFF
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE RMM_DIIS_ALPHA(NH,NHX,B,ALPHA)
+!     ******************************************************************
+!     ** GPU BUILD: THE DIIS COEFFICIENTS OF RMM_DIIS_COEFF FROM AN     **
+!     ** ALREADY SUMMED REAL OVERLAP MATRIX B(1:NH,1:NH), WITH THE SAME **
+!     ** REGULARIZATION AND CLOSED FORM. ALPHA(1:NH) ON RETURN.         **
+!     ******************************************************************
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)  :: NH,NHX
+      REAL(8)   ,INTENT(IN)  :: B(NHX,NHX)
+      REAL(8)   ,INTENT(OUT) :: ALPHA(NHX)
+      REAL(8)                :: BMAT(NH,NH),BINV(NH,NH)
+      REAL(8)                :: SVAR,REGVAR
+      INTEGER(4)             :: J
+!     ******************************************************************
+      ALPHA(:)=0.D0
+      IF(NH.EQ.1) THEN
+        ALPHA(1)=1.D0
+        RETURN
+      END IF
+      BMAT(:,:)=B(1:NH,1:NH)
+      REGVAR=0.D0
+      DO J=1,NH
+        REGVAR=REGVAR+BMAT(J,J)
+      END DO
+      REGVAR=MAX(REGVAR/REAL(NH,KIND=8)*1.D-6,1.D-12)
+      DO J=1,NH
+        BMAT(J,J)=BMAT(J,J)+REGVAR
+      END DO
+      CALL LIB$INVERTR8(NH,BMAT,BINV)
+      SVAR=SUM(BINV)
+      DO J=1,NH
+        ALPHA(J)=SUM(BINV(J,:))/SVAR
+      END DO
+      RETURN
+      END SUBROUTINE RMM_DIIS_ALPHA
 !
 !     ..................................................................
       SUBROUTINE CG_OPERATOR_DOT_VEC(ID,NGL,NDIM,NPRO,PSI,OPSI,PROJ)

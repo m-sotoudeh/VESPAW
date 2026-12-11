@@ -38,6 +38,9 @@ REAL(8)   ,ALLOCATABLE,SAVE :: XK(:,:)      !(3,NKPT)
 REAL(8)   ,ALLOCATABLE,SAVE :: WKPT(:)      !(NKPT)
 REAL(8)               ,SAVE :: EHOMO=0.D0,ELUMO=0.D0
 LOGICAL(4)            ,SAVE :: TMETAL=.FALSE.
+!== GHOST-COLLAPSE CHECK OF THE FINAL STATE (PROTREPORT$GHOSTCHECK) =====
+LOGICAL(4)            ,SAVE :: TGHOST=.FALSE.
+REAL(8)               ,SAVE :: GHSPREAD=0.D0,GHLIMIT=0.D0 ! [H]
 !== SPHERE-PROJECTED CHARGES AND MOMENTS PER ATOM AND ANGULAR MOMENTUM ==
 LOGICAL(4)            ,SAVE :: TQ=.FALSE.
 INTEGER(4)            ,SAVE :: NATQ=0,NDIMDQ=0
@@ -531,6 +534,76 @@ END MODULE PROTREPORT_MODULE
       END
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE PROTREPORT$GHOSTCHECK(TGH)
+!     **************************************************************************
+!     ** DETECTS A COLLAPSE INTO A GHOST STATE OF A SETUP IN THE FINAL STATE.  **
+!     ** THE SPREAD OF THE OCCUPIED BANDS (HIGHEST MINUS LOWEST OCCUPIED      **
+!     ** EIGENVALUE) IS COMPARED WITH THE LARGEST SPREAD OF THE OCCUPIED      **
+!     ** VALENCE LEVELS OF THE FREE ATOMS PLUS 1.5 H (BAND WIDTHS, MADELUNG   **
+!     ** SHIFTS). A GHOST CAN FORM SELF-CONSISTENTLY IN THE SOLID ALTHOUGH    **
+!     ** THE ATOMIC GHOST TEST PASSES: BI WITH THE P CUTOFF AT 0.6 RCOV       **
+!     ** CONVERGED WITH OCCUPIED BANDS 230 EV BELOW THE FERMI LEVEL, SPREAD   **
+!     ** 9 H AGAINST AN ATOMIC 0.8 H, AND NO ERROR (2026-12-02).              **
+!     ** CALL ON ALL TASKS: THE CAPTURED EIGENVALUES ARE GATHERED ON ALL.     **
+!     **************************************************************************
+      USE PROTREPORT_MODULE
+      IMPLICIT NONE
+      LOGICAL(4),INTENT(OUT) :: TGH
+      REAL(8)   ,PARAMETER   :: MARGIN=1.5D0  ! [H]
+      INTEGER(4)             :: NSP,ISP,NBA,NCA,IB,IK,IS
+      REAL(8)   ,ALLOCATABLE :: EOFI(:),FOFI(:)
+      REAL(8)                :: ELOW,EHIGH,EMINOCC,EMAXOCC,FMAX,F
+!     **************************************************************************
+      TGH=.FALSE.
+      TGHOST=.FALSE.
+      IF(.NOT.TEIG) RETURN
+!     == SPREAD OF THE OCCUPIED BANDS ==========================================
+      FMAX=2.D0/REAL(NSPIN,KIND=8)
+      EMINOCC=+1.D+10
+      EMAXOCC=-1.D+10
+      DO IS=1,NSPIN
+        DO IK=1,NKPT
+          IF(WKPT(IK).LE.0.D0) CYCLE
+          DO IB=1,NB
+            F=OCC(IB,IK,IS)/(WKPT(IK)*FMAX)
+            IF(F.LT.0.5D0) CYCLE
+            EMINOCC=MIN(EMINOCC,EIG(IB,IK,IS))
+            EMAXOCC=MAX(EMAXOCC,EIG(IB,IK,IS))
+          ENDDO
+        ENDDO
+      ENDDO
+      IF(EMINOCC.GT.EMAXOCC) RETURN
+!     == LARGEST SPREAD OF THE OCCUPIED ATOMIC VALENCE LEVELS ==================
+      GHLIMIT=0.D0
+      CALL SETUP$GETI4('NSP',NSP)
+      DO ISP=1,NSP
+        CALL SETUP$ISELECT(ISP)
+        CALL SETUP$GETI4('NB',NBA)
+        CALL SETUP$GETI4('NC',NCA)
+        IF(NBA.GT.NCA) THEN
+          ALLOCATE(EOFI(NBA),FOFI(NBA))
+          CALL SETUP$GETR8A('EOFI',NBA,EOFI)
+          CALL SETUP$GETR8A('FOFI',NBA,FOFI)
+          ELOW=+1.D+10
+          EHIGH=-1.D+10
+          DO IB=NCA+1,NBA
+            IF(FOFI(IB).LT.1.D-3) CYCLE
+            ELOW=MIN(ELOW,EOFI(IB))
+            EHIGH=MAX(EHIGH,EOFI(IB))
+          ENDDO
+          IF(EHIGH.GE.ELOW) GHLIMIT=MAX(GHLIMIT,EHIGH-ELOW)
+          DEALLOCATE(EOFI,FOFI)
+        END IF
+        CALL SETUP$UNSELECT()
+      ENDDO
+      GHLIMIT=GHLIMIT+MARGIN
+      GHSPREAD=EMAXOCC-EMINOCC
+      TGHOST=(GHSPREAD.GT.GHLIMIT)
+      TGH=TGHOST
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
       SUBROUTINE PROTREPORT$ATOMCHARGES(NAT,LMNXX,NDIMD,DENMAT)
 !     **************************************************************************
 !     ** CHARGE AND MAGNETIZATION OF EACH ATOM, RESOLVED IN ANGULAR MOMENTUM, **
@@ -671,7 +744,11 @@ END MODULE PROTREPORT_MODULE
 !
 !     == STATUS OF THE SCF ======================================================
       CALL STOPIT$GETCH('REASON',REASON)
-      IF(INDEX(REASON,'CONVERGED').GT.0) THEN
+      IF(TGHOST) THEN
+        STATUS='COLLAPSED INTO A GHOST STATE'
+        WRITE(REASON,FMT='("BAND SPREAD ",F8.2," H > LIMIT ",F6.2," H")') &
+     &        GHSPREAD,GHLIMIT
+      ELSE IF(INDEX(REASON,'CONVERGED').GT.0) THEN
         STATUS='CONVERGED'
       ELSE IF(TSTOPPED) THEN
         STATUS='STOPPED'

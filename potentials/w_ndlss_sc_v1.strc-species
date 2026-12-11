@@ -1,0 +1,10 @@
+# W -- NDLSS semicore v1 (whole n=5 shell + 4f in the valence, radii 0.5 RCOV), promoted 2026-12-04. ACWF volume error fcc/bcc +0.38/+0.15 % (HBS v1/v2: +1.00/+1.12 %), see AUDIT.md
+  !SPECIES NAME='W_' NPRO=2 2 2 1 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='W_NDLSS_SC' EL='W' ZV=28. TYPE='NDLSS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

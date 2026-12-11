@@ -1,3 +1,4 @@
+# Use MIXER='PULAY': the default VARIATIONAL mixer converges too slowly and does not stop (AUDIT.md, 2026-12-07).
 # EU -- PAW setup (HBS construction), rebuilt 2026-09-27
 # Replaces eu_ndlss_sc_v0 (see AUDIT.md), which the setup audit flagged.
 # Parameters: CP-PAW parameters/stp.cntl entry EU_HBS_SC; projectors

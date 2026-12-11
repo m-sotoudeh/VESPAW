@@ -347,10 +347,6 @@ END IF
           IF(TSAFEORTHO) THEN
             CALL PLANEWAVE$GETL4('TINV',TINV)
             IF(TINV) THEN
-              WRITE(*,*) 'DEBUG-ORTHO-IMAG MAXAIMAG(MAT)=',MAXVAL(ABS(AIMAG(MAT))) &
-     &          ,'MAXABS(REAL(MAT))=',MAXVAL(ABS(REAL(MAT,KIND=8))) &
-     &          ,'MAXAIMAG(OMAT)=',MAXVAL(ABS(AIMAG(OMAT))) &
-     &          ,'MAXAIMAG(OOMAT)=',MAXVAL(ABS(AIMAG(OOMAT)))
 !             == FORCE HERMITICITY BEFORE DISCARDING THE IMAGINARY PART:     ==
 !             == RMAT=REAL(MAT) ALONE IS ONLY VALID IF MAT IS EXACTLY        ==
 !             == HERMITIAN (MAT(I,J)=CONJG(MAT(J,I))); THE LEGACY NBH-PACKED ==
@@ -410,10 +406,6 @@ END IF
 !         == THE NORM/ENERGY DRIFT THIS FIX ADDRESSES).                   ==
           IF(GSET%TSUPER) THEN
             CALL PLANEWAVE$GETI4('NGAMMA',IND)
-            IF(IND.NE.0) THEN
-              WRITE(*,*) 'DEBUG-ORTHO-GAMMA IND=',IND &
-     &                  ,'AIMAG(PSIM(GAMMA,1:4))=',(AIMAG(THIS%PSIM(IND,1,IB)),IB=1,MIN(4,NBH))
-            END IF
             IF(IND.NE.0) THEN
               DO IB=1,NBH
                 THIS%PSIM(IND,1,IB)=CMPLX(REAL(THIS%PSIM(IND,1,IB),KIND=8) &
@@ -3345,6 +3337,12 @@ PRINT*,'A     ',(A(I,I),I=1,NB)
       INTEGER(4)              :: IKPT,IKPTG,ISPIN,IB,IDIM,IWAVE
       INTEGER(4)              :: NGG,NGL,NBH,NB
       LOGICAL(4)              :: TSUPER
+      LOGICAL(4)              :: TGS     ! GAMMASUPER HALF-SPHERE STORAGE
+      INTEGER(4)              :: NGGF    ! #(G) OF THE FULL SPHERE ON FILE
+      INTEGER(4)              :: IG,IGF,IBP
+      INTEGER(4)  ,ALLOCATABLE:: IGVECF(:,:)
+      COMPLEX(8)  ,ALLOCATABLE:: PSIG2(:,:)
+      COMPLEX(8)  ,ALLOCATABLE:: PSIF(:,:)
       CHARACTER(64)           :: IOSTATMSG
       REAL(8)                 :: XK(3)
       REAL(8)                 :: GBAS(3,3)
@@ -3379,7 +3377,13 @@ PRINT*,'A     ',(A(I,I),I=1,NB)
             IKPT=IKPT+1
             CALL WAVES_SELECTWV(IKPT,1)
             CALL PLANEWAVE$SELECT(GSET%ID)
-            ISUM=ISUM+2+NWAVE*THIS%NBH*NSPIN
+!           == GAMMASUPER: PAIRS OF HALF-SPHERE BANDS ARE WRITTEN AS ONE    ==
+!           == PACKED FULL-SPHERE RECORD, SEE BELOW                         ==
+            IF(GSET%TSUPER) THEN
+              ISUM=ISUM+2+NWAVE*((THIS%NB+1)/2)*NSPIN
+            ELSE
+              ISUM=ISUM+2+NWAVE*THIS%NBH*NSPIN
+            END IF
 !           == ISVAR=-1: LET WAVES$WRITELAMBDA WORK OUT HOW MANY RECORDS IT NEEDS
             ISVAR=-1
             CALL WAVES_WRITELAMBDA(NFIL,IKPTG,ISVAR)
@@ -3410,6 +3414,7 @@ PRINT*,'A     ',(A(I,I),I=1,NB)
         TKGROUP=(THISTASK.EQ.KMAP(IKPTG))
         CALL MPE$BROADCAST('K',1,TKGROUP) 
         IF(.NOT.(THISTASK.EQ.1.OR.TKGROUP)) CYCLE
+        TGS=.FALSE.
         IF(TKGROUP) THEN
           IKPT=IKPT+1
           CALL WAVES_SELECTWV(IKPT,1)
@@ -3419,18 +3424,26 @@ PRINT*,'A     ',(A(I,I),I=1,NB)
           NB=THIS%NB
           CALL PLANEWAVE$GETI4('NGG',NGG)
           CALL PLANEWAVE$GETL4('TINV',TSUPER)
+          TGS=GSET%TSUPER
         END IF
 !       
 !       ========================================================================
 !       == WRITE SIZE AND TYPE OF WAVE FUNCTION                               ==
+!       == GAMMASUPER: THE FILE HOLDS THE FULL SPHERE (HALF SPHERE PLUS -G    ==
+!       == FOR G.NE.0) WITH PAIRS OF REAL BANDS PACKED AS PSI1+I*PSI2, WHICH  ==
+!       == IS THE FORMAT OF THE STANDARD GAMMA-POINT STORAGE. RESTART FILES   ==
+!       == ARE THEREFORE EXCHANGEABLE BETWEEN GAMMASUPER=T AND =F.            ==
 !       ========================================================================
+        CALL MPE$SENDRECEIVE('MONOMER',KMAP(IKPTG),1,TGS)
         CALL MPE$SENDRECEIVE('MONOMER',KMAP(IKPTG),1,NGG)
         CALL MPE$SENDRECEIVE('MONOMER',KMAP(IKPTG),1,NB)
         CALL MPE$SENDRECEIVE('MONOMER',KMAP(IKPTG),1,NBH)
         CALL MPE$SENDRECEIVE('MONOMER',KMAP(IKPTG),1,TSUPER)
+        NGGF=NGG
+        IF(TGS) NGGF=2*NGG-1
         IF(THISTASK.EQ.1) THEN
           KEY='PSI'
-          WRITE(NFIL)KEY,NGG,NDIM,NB,TSUPER  !<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+          WRITE(NFIL)KEY,NGGF,NDIM,NB,TSUPER  !<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
           NREC1=NREC1+1
         END IF
 !       
@@ -3449,13 +3462,80 @@ PRINT*,'A     ',(A(I,I),I=1,NB)
         CALL MPE$SENDRECEIVE('MONOMER',KMAP(IKPTG),1,XK)
         CALL MPE$SENDRECEIVE('MONOMER',KMAP(IKPTG),1,IGVECG)
         IF(THISTASK.EQ.1) THEN
-          WRITE(NFIL)XK,IGVECG !<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+          IF(TGS) THEN
+            ALLOCATE(IGVECF(3,NGGF))
+            IGVECF(:,1:NGG)=IGVECG(:,:)
+            IGF=NGG
+            DO IG=1,NGG
+              IF(ALL(IGVECG(:,IG).EQ.0)) CYCLE
+              IGF=IGF+1
+              IGVECF(:,IGF)=-IGVECG(:,IG)
+            ENDDO
+            IF(IGF.NE.NGGF) THEN
+              CALL ERROR$MSG('GAMMASUPER: G=0 NOT FOUND EXACTLY ONCE')
+              CALL ERROR$STOP('WAVES_WRITEPSI')
+            END IF
+            WRITE(NFIL)XK,IGVECF !<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+            DEALLOCATE(IGVECF)
+          ELSE
+            WRITE(NFIL)XK,IGVECG !<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+          END IF
           NREC1=NREC1+1
         END IF
-        DEALLOCATE(IGVECG)
 !
         ALLOCATE(PSIG(NGG,NDIM))
         IF(TKGROUP) ALLOCATE(PSI1(NGL,NDIM))
+        IF(TGS) THEN
+!         == GAMMASUPER: PACK BANDS IB AND IB+1 =============================
+          ALLOCATE(PSIG2(NGG,NDIM))
+          IF(THISTASK.EQ.1) ALLOCATE(PSIF(NGGF,NDIM))
+          DO IWAVE=1,NWAVE
+            DO ISPIN=1,NSPIN
+              DO IB=1,NB,2
+                PSIG2(:,:)=(0.D0,0.D0)
+                DO IBP=IB,MIN(IB+1,NB)
+                  IF(.NOT.TKGROUP) CYCLE
+                  CALL WAVES_SELECTWV(IKPT,ISPIN)
+                  CALL PLANEWAVE$SELECT(GSET%ID)
+                  DO IDIM=1,NDIM
+                    IF(IWAVE.EQ.1) THEN
+                      PSI1(:,IDIM)=THIS%PSI0(:,IDIM,IBP)
+                    ELSE
+                      PSI1(:,IDIM)=THIS%PSIM(:,IDIM,IBP)
+                    END IF
+                  ENDDO
+                  DO IDIM=1,NDIM
+                    IF(IBP.EQ.IB) THEN
+                      CALL PLANEWAVE$COLLECTC8(1,NGL,PSI1(1,IDIM),NGG,PSIG(1,IDIM))
+                    ELSE
+                      CALL PLANEWAVE$COLLECTC8(1,NGL,PSI1(1,IDIM),NGG,PSIG2(1,IDIM))
+                    END IF
+                  ENDDO
+                ENDDO
+                CALL MPE$SENDRECEIVE('MONOMER',KMAP(IKPTG),1,PSIG)
+                CALL MPE$SENDRECEIVE('MONOMER',KMAP(IKPTG),1,PSIG2)
+                IF(THISTASK.EQ.1) THEN
+!                 == F(G)=PSI1(G)+I*PSI2(G), F(-G)=CONJG(PSI1(G))+I*CONJG(PSI2(G))
+                  IGF=NGG
+                  DO IG=1,NGG
+                    IF(ALL(IGVECG(:,IG).EQ.0)) THEN
+                      PSIF(IG,:)=CMPLX(REAL(PSIG(IG,:),KIND=8) &
+     &                                ,REAL(PSIG2(IG,:),KIND=8),KIND=8)
+                      CYCLE
+                    END IF
+                    PSIF(IG,:)=PSIG(IG,:)+CI*PSIG2(IG,:)
+                    IGF=IGF+1
+                    PSIF(IGF,:)=CONJG(PSIG(IG,:))+CI*CONJG(PSIG2(IG,:))
+                  ENDDO
+                  WRITE(NFIL,ERR=9999,IOSTAT=IOS)PSIF !<<<<<<<<<<<<<<<<<<<<<<<<
+                  NREC1=NREC1+1
+                END IF
+              ENDDO
+            ENDDO
+          ENDDO
+          DEALLOCATE(PSIG2)
+          IF(THISTASK.EQ.1) DEALLOCATE(PSIF)
+        ELSE
         DO IWAVE=1,NWAVE
           DO ISPIN=1,NSPIN
             DO IB=1,NBH
@@ -3481,6 +3561,8 @@ PRINT*,'A     ',(A(I,I),I=1,NB)
             ENDDO
           ENDDO
         ENDDO
+        END IF
+        DEALLOCATE(IGVECG)
         IF(TKGROUP) DEALLOCATE(PSI1)
         DEALLOCATE(PSIG)
         ISVAR=0
@@ -5272,6 +5354,11 @@ END MODULE TOTALSPIN_MODULE
       REAL(8)                 :: RBAS(3,3)
       REAL(8)                 :: SVAR
       INTEGER(4)  ,ALLOCATABLE:: MAPG(:)
+      INTEGER(4)  ,ALLOCATABLE:: MAPGM(:)    ! MAPPING OF -G (GAMMASUPER)
+      COMPLEX(8)  ,ALLOCATABLE:: PSIG2(:,:)  ! SECOND BAND OF A PAIR (GAMMASUPER)
+      LOGICAL(4)              :: TGS         ! TARGET USES GAMMASUPER STORAGE
+      INTEGER(4)              :: NBREC       ! #(BAND RECORDS) PER SPIN ON FILE
+      INTEGER(4)              :: IB2
       COMPLEX(8)  ,ALLOCATABLE:: PSITMP(:,:,:,:)
       COMPLEX(8)  ,ALLOCATABLE:: PSIL(:,:,:,:)
       COMPLEX(8)  ,ALLOCATABLE:: PSIG(:,:)
@@ -5414,6 +5501,19 @@ END IF
         END IF
         NBH_=NB_
         IF(TSUPER_)NBH_=(NB_+1)/2
+        NBREC=NBH_
+!       == GAMMASUPER TARGET: THE FILE HOLDS PACKED PAIRS PSI1+I*PSI2 ON THE ==
+!       == FULL SPHERE (WRITTEN BY GAMMASUPER=T OR =F, SEE WAVES_WRITEPSI).  ==
+!       == EACH RECORD IS UNPACKED INTO TWO HALF-SPHERE BANDS.               ==
+        TGS=.FALSE.
+        IF(TKGROUP) TGS=GSET%TSUPER
+        CALL MPE$SENDRECEIVE('MONOMER',KMAP(IKPTG),1,TGS)
+        IF(TGS.AND..NOT.TSUPER_) THEN
+          CALL ERROR$MSG('GAMMASUPER: THE RESTART FILE DOES NOT HOLD')
+          CALL ERROR$MSG('GAMMA-POINT WAVE FUNCTIONS')
+          CALL ERROR$STOP('WAVES_READPSI')
+        END IF
+        IF(TGS) NBH_=NB_
 !       
 !       ==============================================================
 !       ==  DEFINE G-VECTOR MAPPING OF THE ARRAYS                   ==
@@ -5433,6 +5533,10 @@ END IF
         IF(THISTASK.EQ.1) THEN
           ALLOCATE(MAPG(NGG))
           CALL WAVES_MAPG(NGG_,GBAS_,GVECG_,NGG,GVECG,MAPG)
+          IF(TGS) THEN
+            ALLOCATE(MAPGM(NGG))
+            CALL WAVES_MAPG(NGG_,GBAS_,GVECG_,NGG,-GVECG,MAPGM)
+          END IF
           DEALLOCATE(GVECG_)
         END IF
         DEALLOCATE(GVECG)
@@ -5442,6 +5546,7 @@ END IF
 !       ==============================================================
         IF(THISTASK.EQ.1) ALLOCATE(PSIIN(NGG_,NDIM_))
         ALLOCATE(PSIG(NGG,NDIM_))
+        IF(TGS) ALLOCATE(PSIG2(NGG,NDIM_))
         IF(TKGROUP) ALLOCATE(PSIL(NGL,NDIM_,NBH_,NSPIN_))
 !
         DO IWAVE=1,NWAVE  ! LOOP OVER PSI (AND PSIDOT )
@@ -5450,11 +5555,27 @@ END IF
 !         ==  READ WAVE FUNCTIONS FROM FILE AND DISTRIBUTE TO KGROUP  ==
 !         ==============================================================
           DO ISPIN=1,NSPIN_  ! SUM OVER SPIN COMPONENTS 
-            DO IB=1,NBH_
+            DO IB=1,NBREC
               IF(THISTASK.EQ.1) THEN 
                 READ(NFIL,ERR=9999,IOSTAT=IOS)PSIIN !<<<<<<<<<<<<<<<<<<<
 !
 !               == MAP G-VECTORS ONTO THEIR FINAL DESTINATION  ========
+                IF(TGS) THEN
+!                 == PSI1(G)=(F(G)+CONJG(F(-G)))/2, PSI2(G)=(F(G)-CONJG(F(-G)))/(2I)
+                  DO IDIM=1,NDIM_
+                    DO IG=1,NGG
+                      IF(MAPG(IG).NE.0.AND.MAPGM(IG).NE.0) THEN
+                        PSIG(IG,IDIM)=0.5D0*(PSIIN(MAPG(IG),IDIM) &
+     &                                     +CONJG(PSIIN(MAPGM(IG),IDIM)))
+                        PSIG2(IG,IDIM)=-0.5D0*CI*(PSIIN(MAPG(IG),IDIM) &
+     &                                     -CONJG(PSIIN(MAPGM(IG),IDIM)))
+                      ELSE
+                        PSIG(IG,IDIM)=(0.D0,0.D0)
+                        PSIG2(IG,IDIM)=(0.D0,0.D0)
+                      END IF
+                    ENDDO
+                  ENDDO
+                ELSE
                 DO IDIM=1,NDIM_
                   DO IG=1,NGG
                     IF(MAPG(IG).NE.0) THEN
@@ -5464,15 +5585,27 @@ END IF
                     END IF
                   ENDDO
                 ENDDO
+                END IF
               END IF
 !
 !             == SEND TO TKGROUP AND DISTRIBUTE
               CALL MPE$SENDRECEIVE('MONOMER',1,KMAP(IKPTG),PSIG)
+              IF(TGS) CALL MPE$SENDRECEIVE('MONOMER',1,KMAP(IKPTG),PSIG2)
 !
               IF(TKGROUP) THEN
+                IF(TGS) THEN
+                  IB2=2*IB
+                  DO IDIM=1,NDIM_
+                    CALL PLANEWAVE$DISTRIBUTEC8(1,NGG,PSIG(1,IDIM),NGL &
+     &                                         ,PSIL(1,IDIM,IB2-1,ISPIN))
+                    IF(IB2.LE.NB_) CALL PLANEWAVE$DISTRIBUTEC8(1,NGG &
+     &                         ,PSIG2(1,IDIM),NGL,PSIL(1,IDIM,IB2,ISPIN))
+                  ENDDO
+                ELSE
                 DO IDIM=1,NDIM_
                   CALL PLANEWAVE$DISTRIBUTEC8(1,NGG,PSIG(1,IDIM),NGL,PSIL(1,IDIM,IB,ISPIN))
                 ENDDO
+                END IF
               END IF
             ENDDO
           ENDDO
@@ -5543,6 +5676,8 @@ END IF
           END IF
         ENDDO  ! END LOOP OVER WAVES
         IF(THISTASK.EQ.1) DEALLOCATE(MAPG)
+        IF(THISTASK.EQ.1.AND.TGS) DEALLOCATE(MAPGM)
+        IF(TGS) DEALLOCATE(PSIG2)
         IF(THISTASK.EQ.1) DEALLOCATE(PSIIN)
         DEALLOCATE(PSIG)
         IF(TKGROUP) DEALLOCATE(PSIL)

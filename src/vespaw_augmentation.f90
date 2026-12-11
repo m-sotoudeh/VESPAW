@@ -43,6 +43,20 @@ REAL(8)   ,ALLOCATABLE :: XCVTAU(:,:,:)  !(NR,LM,NDIMD)
 !== TAYLOR EXPANSION IN THE NON-SPHERICAL DENSITY (F). SET FROM          ===
 !== !CONTROL!DFT:ANGULARXC VIA AUGMENTATION_XC$SETEXACT.                 ===
 LOGICAL(4)             :: TXCEXACT=.FALSE.
+!== XC ENERGY OF THE CORE DENSITY ALONE, PER SPECIES (AUGMENTATION_COREXC).  ==
+!== REUSED ONLY WHILE THE CORE DENSITY AND ALL FUNCTIONAL SETTINGS ARE       ==
+!== EXACTLY THE SAME AS WHEN IT WAS COMPUTED, SO THE RESULT IS THE SAME TO   ==
+!== THE LAST BIT.                                                            ==
+TYPE COREXC_TYPE
+  LOGICAL(4)             :: TSET=.FALSE.
+  LOGICAL(4)             :: TLOCK=.FALSE. ! TWO EQUAL RESULTS SEEN: REUSE
+  INTEGER(4)             :: GID=0
+  INTEGER(4)             :: NR=0
+  REAL(8)                :: KEY(9)=0.D0
+  REAL(8)   ,ALLOCATABLE :: RHO(:)
+  REAL(8)                :: EXC=0.D0
+END TYPE COREXC_TYPE
+TYPE(COREXC_TYPE),ALLOCATABLE :: COREXC(:)
 END MODULE AUGMENTATION_MODULE
 !
 !     ..................................................................
@@ -437,12 +451,14 @@ END MODULE AUGMENTATION_MODULE
 !     ==================================================================
       ALLOCATE(AERHO(NR,LMRX,NDIMD))
       ALLOCATE(PSRHO(NR,LMRX,NDIMD))
+CALL TIMING$CLOCKON('AUG:RHO')
       DO IDIM=1,NDIMD
         CALL AUGMENTATION_RHO(NR,LNX,LOX,AEPHI &
      &                  ,LMNX,DENMAT(1,1,IDIM),LMRX,AERHO(1,1,IDIM))
         CALL AUGMENTATION_RHO(NR,LNX,LOX,PSPHI &
      &                  ,LMNX,DENMAT(1,1,IDIM),LMRX,PSRHO(1,1,IDIM))
       ENDDO
+CALL TIMING$CLOCKOFF('AUG:RHO')
 !
 !     ==================================================================
 !     ==  SCAN0R: ONE-CENTER REAL TAU FOR AUGMENTATION_XC_TSCANDELOC,  ==
@@ -528,21 +544,29 @@ END MODULE AUGMENTATION_MODULE
 !     =================================================================
       ALLOCATE(PSHPOT(NR,LMRX))
       ALLOCATE(AEHPOT(NR,LMRX))
+CALL TIMING$CLOCKON('AUG:HARTREE')
       CALL AUGMENTATION_PSHARTREE(GID,NR,LMRX,PSCORE,PSRHO(:,:,1) &
      &                 ,VADD,RCSM,QLM,VQLM1,RHOB,PSHPOT,PSEHARTREE)
       CALL AUGMENTATION_AEHARTREE(GID,NR,LMRX,AEZ,AECORE,AERHO(:,:,1) &
      &                               ,VQLM1,RHOB,AEHPOT,AEEHARTREE)
+CALL TIMING$CLOCKOFF('AUG:HARTREE')
 !
 !     ================================================================
 !     ==   ADD EXCHANGE AND CORRELATION POTENTIAL                   ==
 !     ================================================================
+CALL TIMING$CLOCKON('AUG:XC')
       ALLOCATE(AEXCPOT(NR,LMRX,NDIMD))
       ALLOCATE(PSXCPOT(NR,LMRX,NDIMD))
       ALLOCATE(RHO(NR,LMRX,NDIMD))
 !     == CORE ONLY EXCHANGE ENERGY (ALWAYS SPHERICAL -- LMRX=1, NO       ==
 !     == LXCOM PADDING NEEDED) ========================================
-      IF(TTSCANDELOC) CALL AUGMENTATION_XC$SETTAU(NR,1,1,RESHAPE(AETAUCORE,(/NR,1,1/)))
-      CALL AUGMENTATION_XC(GID,NR,1,1,AECORE,COREEXC,AEXCPOT(:,1,1))
+      IF(TTSCANDELOC) THEN
+        CALL AUGMENTATION_XC$SETTAU(NR,1,1,RESHAPE(AETAUCORE,(/NR,1,1/)))
+        CALL AUGMENTATION_XC(GID,NR,1,1,AECORE,COREEXC,AEXCPOT(:,1,1))
+      ELSE
+!       == THE CORE DENSITY DOES NOT CHANGE: COMPUTED ONCE PER SPECIES ======
+        CALL AUGMENTATION_COREXC(ISP,GID,NR,AECORE,COREEXC)
+      END IF
       AEXCPOT(:,:,:)=0.D0
 !     == AE-EXCHANGE ENERGY AND POTENTIAL. WHEN NON-SPHERICAL           ==
 !     == (LMXCOM>1), ZERO-PAD RHO/TAU TO THE COMMON LXCOM RANGE BEFORE  ==
@@ -592,6 +616,7 @@ END MODULE AUGMENTATION_MODULE
         CALL AUGMENTATION_XC(GID,NR,LMRX,NDIMD,RHO,PSEXC,PSXCPOT)
       END IF
       DEALLOCATE(RHO)
+CALL TIMING$CLOCKOFF('AUG:XC')
       IF(TTSCANDELOC) THEN
         DEALLOCATE(AETAU)
         DEALLOCATE(PSTAU)
@@ -697,8 +722,10 @@ END MODULE AUGMENTATION_MODULE
 !     ==   DATH =DATH + <AEPHI|AEPOT|AEPHI>-<PSPHI|PSPOT|PSPHI>     ==
 !     ================================================================
       ALLOCATE(DATP(LMNX,LMNX,NDIMD))
+CALL TIMING$CLOCKON('AUG:EXPECT')
       CALL AUGMENTATION_EXPECT(GID,NR,NDIMD,LNX,LOX,LMNX,LMRX &
      &                        ,AETOTPOT,PSTOTPOT,AEPHI,PSPHI,DATP)
+CALL TIMING$CLOCKOFF('AUG:EXPECT')
       DATH(:,:,:)=DATH(:,:,:)+CMPLX(DATP(:,:,:),0.D0,KIND=8)
       DEALLOCATE(DATP)
 !
@@ -948,6 +975,70 @@ STOP
       END
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE AUGMENTATION_COREXC(ISP,GID,NR,RHOCORE,EXC)
+!     **************************************************************************
+!     **  XC ENERGY OF THE SPHERICAL CORE DENSITY OF SPECIES ISP, AS          **
+!     **  AUGMENTATION_XC(GID,NR,1,1,RHOCORE,EXC,VXC) (THE POTENTIAL IS NOT   **
+!     **  NEEDED). THE RESULT IS KEPT AND RETURNED AGAIN AS LONG AS THE GRID, **
+!     **  THE CORE DENSITY (COMPARED ELEMENT BY ELEMENT) AND THE FUNCTIONAL   **
+!     **  SETTINGS (DFT$XCKEY, TXCEXACT) ARE UNCHANGED. WITH HSE THE CORE     **
+!     **  TERM GOES THROUGH THE ANGULAR QUADRATURE AND COST A THIRD OF THE    **
+!     **  ONE-CENTER XC TIME IN EVERY ITERATION.                              **
+!     **************************************************************************
+      USE AUGMENTATION_MODULE, ONLY: COREXC,COREXC_TYPE,TXCEXACT
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)  :: ISP
+      INTEGER(4),INTENT(IN)  :: GID
+      INTEGER(4),INTENT(IN)  :: NR
+      REAL(8)   ,INTENT(IN)  :: RHOCORE(NR)
+      REAL(8)   ,INTENT(OUT) :: EXC
+      TYPE(COREXC_TYPE),ALLOCATABLE :: TMP(:)
+      REAL(8)                :: KEY(9)
+      REAL(8)                :: VXC(NR)
+      INTEGER(4)             :: N
+      LOGICAL(4)             :: TSAME
+!     **************************************************************************
+      CALL DFT$XCKEY(8,KEY(1:8))
+      KEY(9)=0.D0
+      IF(TXCEXACT) KEY(9)=1.D0
+      IF(.NOT.ALLOCATED(COREXC)) ALLOCATE(COREXC(ISP))
+      IF(SIZE(COREXC).LT.ISP) THEN
+        N=SIZE(COREXC)
+        ALLOCATE(TMP(ISP))
+        TMP(1:N)=COREXC(1:N)
+        CALL MOVE_ALLOC(TMP,COREXC)
+      END IF
+      TSAME=.FALSE.
+      IF(COREXC(ISP)%TSET) THEN
+        IF(COREXC(ISP)%GID.EQ.GID.AND.COREXC(ISP)%NR.EQ.NR) THEN
+          TSAME=(ALL(COREXC(ISP)%KEY.EQ.KEY).AND.ALL(COREXC(ISP)%RHO.EQ.RHOCORE))
+        END IF
+      END IF
+      IF(TSAME.AND.COREXC(ISP)%TLOCK) THEN
+        EXC=COREXC(ISP)%EXC
+        RETURN
+      END IF
+!     == REUSE ONLY AFTER TWO COMPUTATIONS WITH THE SAME INPUT GAVE THE SAME ==
+!     == BITS (THE FIRST CALL OF A RUN MAY SEE A SMALLER ANGULAR TABLE)      ==
+      CALL AUGMENTATION_XC(GID,NR,1,1,RHOCORE,EXC,VXC)
+      IF(TSAME) THEN
+        COREXC(ISP)%TLOCK=(EXC.EQ.COREXC(ISP)%EXC)
+        COREXC(ISP)%EXC=EXC
+        RETURN
+      END IF
+      COREXC(ISP)%TLOCK=.FALSE.
+      IF(ALLOCATED(COREXC(ISP)%RHO)) DEALLOCATE(COREXC(ISP)%RHO)
+      ALLOCATE(COREXC(ISP)%RHO(NR))
+      COREXC(ISP)%RHO=RHOCORE
+      COREXC(ISP)%GID=GID
+      COREXC(ISP)%NR=NR
+      COREXC(ISP)%KEY=KEY
+      COREXC(ISP)%EXC=EXC
+      COREXC(ISP)%TSET=.TRUE.
+      RETURN
+      END
+!
+!     ..........................................................................
       SUBROUTINE AUGMENTATION_XC(GID,NR,LMRX,NDIMD,RHOIN,EXC,VXC)
       USE AUGMENTATION_MODULE, ONLY: XCTAU,TXCEXACT
 !     **************************************************************************
@@ -1005,6 +1096,7 @@ STOP
       REAL(8)               :: VAL5(5),VXC5(5),V2XC5(5,5),V3XC5(5,5,5)
       REAL(8)               :: XVAL(NR,5,LMRX)
       REAL(8)               :: XDER(NR,5,LMRX)
+      REAL(8)               :: XV(5,LMRX),XD(5,LMRX),WK ! ONE RADIAL POINT
       REAL(8)               :: PI,FOURPI
       REAL(8)               :: Y0
       INTEGER(4)            :: IR,L,II,ISPIN,ISPIN1,ISPIN2,I,J
@@ -1168,26 +1260,46 @@ STOP
       CALL TRACE$PASS('BEFORE DFT')
       WORK1(:)=0.D0
       XDER(:,:,:)=0.D0
+!     == THE RADIAL POINTS ARE INDEPENDENT (EACH WRITES ONLY ITS OWN IR), SO ==
+!     == THREADS GIVE BIT-IDENTICAL RESULTS. ONE SERIAL CALL FIRST, SO THAT ==
+!     == THE DFT OBJECT IS INITIALIZED BEFORE THE THREADS READ IT.          ==
+      DO IR=1,NR
+        IF(XVAL(IR,1,1).LE.0.D0) CYCLE
+        VAL5(:)=XVAL(IR,:,1)*Y0
+        CALL DFT3(VAL5,EXC1,VXC5,V2XC5,V3XC5)
+        EXIT
+      ENDDO
+!     == EACH POINT WORKS ON LOCAL COPIES XV, XD, WK (SAME OPERATIONS IN   ==
+!     == THE SAME ORDER) AND STORES ONCE. STATIC BLOCKS OF IR PER THREAD,   ==
+!     == SO THREADS DO NOT SHARE CACHE LINES OF XDER AND WORK1.           ==
+!$omp parallel do schedule(static) default(shared) &
+!$omp private(IR,VAL5,EXC1,VXC5,V2XC5,V3XC5,LM,I,J,XV,XD,WK)
       DO IR=1,NR
 !       ==  CYCLE IF THE TOTAL DENSITY VANISHES ================================
         IF(XVAL(IR,1,1).LE.0.D0) CYCLE
+        DO LM=1,LMRX
+          XV(:,LM)=XVAL(IR,:,LM)
+        ENDDO
 !       == NOW CALL DFT ROUTINE ================================================
-        VAL5(:)=XVAL(IR,:,1)*Y0
+        VAL5(:)=XV(:,1)*Y0
         CALL DFT3(VAL5,EXC1,VXC5,V2XC5,V3XC5)
 !       == NOW CALCULATE ENERGY DENSITY AND DERIAVTIVES ========================
-        WORK1(IR)=FOURPI*EXC1
-        XDER(IR,:,1)  =FOURPI*VXC5(:)*Y0
+        WK=FOURPI*EXC1
+        XD(:,1)=FOURPI*VXC5(:)*Y0
+        XD(:,2:LMRX)=0.D0
         DO LM=2,LMRX
           DO I=1,IMAX        ! IMAX=<5 
             DO J=1,IMAX
-              WORK1(IR)=WORK1(IR) &
-       &              +0.5D0*XVAL(IR,I,LM)*V2XC5(I,J)*XVAL(IR,J,LM)
-              XDER(IR,:,1)=XDER(IR,:,1) &
-       &              +0.5D0*Y0*XVAL(IR,I,LM)*V3XC5(:,I,J)*XVAL(IR,J,LM)
-              XDER(IR,I,LM)=XDER(IR,I,LM)+0.5D0*V2XC5(I,J)*XVAL(IR,J,LM)
-              XDER(IR,J,LM)=XDER(IR,J,LM)+0.5D0*V2XC5(I,J)*XVAL(IR,I,LM)
+              WK=WK+0.5D0*XV(I,LM)*V2XC5(I,J)*XV(J,LM)
+              XD(:,1)=XD(:,1)+0.5D0*Y0*XV(I,LM)*V3XC5(:,I,J)*XV(J,LM)
+              XD(I,LM)=XD(I,LM)+0.5D0*V2XC5(I,J)*XV(J,LM)
+              XD(J,LM)=XD(J,LM)+0.5D0*V2XC5(I,J)*XV(I,LM)
             ENDDO
           ENDDO
+        ENDDO
+        WORK1(IR)=WK
+        DO LM=1,LMRX
+          XDER(IR,:,LM)=XD(:,LM)
         ENDDO
       ENDDO
       CALL RADIAL$INTEGRAL(GID,NR,WORK1(:)*R(:)**2,EXC)

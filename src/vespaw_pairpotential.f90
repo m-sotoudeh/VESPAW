@@ -103,6 +103,19 @@
 !     ==========================================================================
       EPAIR0=0.D0
       STRESS=0.D0
+#IF DEFINED(CPPVAR_GPU)
+!     == GPU BUILD ONLY: THE ATOM-PAIR LOOP RUNS ON ALL HOST THREADS (IT IS ==
+!     == O(NAT**2) AND STAYED ON ONE THREAD WHILE THE WAVE-FUNCTION WORK    ==
+!     == MOVED TO THE DEVICE). THE REDUCTIONS SUM IN A DIFFERENT ORDER, SO  ==
+!     == ONLY THE GPU BUILD CHANGES (BY ROUNDING); THE CPU BUILD IS UNTOUCHED.
+!     == THE GAUNT TABLE GROWS ON FIRST USE (SPHERICAL$GAUNT), WHICH IS NOT ==
+!     == THREAD-SAFE: GROW IT HERE TO THE LARGEST LM THAT PAIRP_PAIRP USES. ==
+      CALL CLEBSCH((2*LRXX+2)**2,1,1,SVAR)
+!$omp parallel do schedule(dynamic) default(shared) &
+!$omp private(ISP1,IAT2,ISP2,DX,DY,DZ,MIN1,MAX1,MIN2,MAX2,MIN3,MAX3,I1,I2,I3 &
+!$omp ,T1,T2,T3,DR,DIS2,DIS,FORCE1,VQLM1,VQLM2,EPAIR1,LM,I,J,HS,HB) &
+!$omp reduction(+:EPAIR0,VQLM,FORCE,STRESS)
+#ENDIF
       DO IAT1=THISTASK,NAT,NTASKS
         ISP1=ISPECIES(IAT1)
         DO IAT2=IAT1,NAT
@@ -171,6 +184,9 @@
           ENDDO
         ENDDO
       ENDDO
+#IF DEFINED(CPPVAR_GPU)
+!$omp end parallel do
+#ENDIF
 !
 !     ==========================================================================
 !     ==  ADD UP ENERGIES                                                     ==

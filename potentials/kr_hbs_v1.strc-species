@@ -1,0 +1,13 @@
+# KR -- HBS (ZV 8) with MATCHAE=T, two partial waves for s and p, radii 0.5 RCOV, promoted 2026-12-09.
+# ACWF volume error fcc/bcc: kr_ndlss_v0 (one projector per channel) +4.48/+4.54 %  ->  kr_hbs_v1 +0.13/-0.03 %
+#   (radii 0.7 RCOV: +1.94/+2.22 %; regression_hard/setup_verification, fit_80ry.txt, one k-mesh per EOS)
+  !SPECIES NAME='KR' NPRO=2 2 1 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='KR_HBS_V1' EL='KR' ZV=8. TYPE='HBS' MATCHAE=T
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

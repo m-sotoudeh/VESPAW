@@ -35,6 +35,9 @@
 !     ==========================================================================
       CALL MPE$INIT
 !
+!     == SELECT THE GPU OF THIS TASK (NO-OP IN CPU BUILDS) =====================
+      CALL GPU$INIT()
+!
 !     ==========================================================================
 !     == CONSISTENCY CHECKS OF THE CALLING SEQUENCY AND VERSION INFO          ==
 !     == PAW_VERSION MUST BE CALLED AFTER MPI$INIT FOR PROPER ERROR HANDLING  ==
@@ -74,6 +77,7 @@
       END IF
       CALL TRACE$PASS('AFTER TIMING')
       CALL MPE$CLOCKREPORT(NFILO)
+      IF(THISTASK.EQ.1) CALL GPU$REPORT(NFILO)
 !
 !     ==PRINTING IS ALLOWED ONLY ON THE FIRST TASK =============================
       IF(THISTASK.EQ.1) THEN

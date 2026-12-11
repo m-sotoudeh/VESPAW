@@ -1,0 +1,18 @@
+# BI -- PAW setup (HBS), semicore, 2026-12-02
+# Replaces bi_hbs_v1 (ZV 5), whose frozen shallow core overbinds.
+# ZV=15, all matching radii 0.5 RCOV (hbs_sc_v1 family recipe).
+# One p projector (two at RCL 0.5 give a p-channel ghost; p cutoff 0.6 passes the atom test but collapses in the solid).
+# ACWF test (PBE, 80 Ry, fcc/bcc volume error vs all-electron):
+#   bi_hbs_v1 -11.4/-11.6 %   ->   bi_hbs_sc_v2 -1.0/-0.9 %
+#   (regression_hard/setup_verification, fit_80ry.txt)
+#
+  !SPECIES NAME='BI' NPRO=2 1 2 1 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='BI_HBS_SC' EL='BI' ZV=15. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

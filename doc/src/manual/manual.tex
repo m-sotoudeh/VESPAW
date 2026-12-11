@@ -983,6 +983,46 @@ zero.}
 \vdefault{NONE}}
 
 %----------------------------------------------------------------------
+\block{!CONTROL!HDF5OUT}
+%----------------------------------------------------------------------
+\brules{optional}
+\bdescr{writes the final structure and results to an HDF5 file, read by
+the Python API (\texttt{vespaw.Result}). Needs a build with HDF5
+(-DCPPVAR\_HDF5), otherwise a warning is printed and the block is
+ignored. Units are eV and \AA.
+
+Schema version 2 (root attributes \texttt{schema\_version} and
+\texttt{atom\_order='input'}): every atom-resolved array is in the order of
+the atoms in the structure input, even though VESPAW sorts the atoms by
+species internally. \texttt{/structure} holds the lattice vectors, the
+positions, the atom names (\texttt{species}), \texttt{atomic\_numbers},
+\texttt{atom\_ids} and the 0-based maps \texttt{input\_to\_internal} and
+\texttt{internal\_to\_input} between input order and internal order.
+\texttt{/results} holds the energy, the forces, the stress (when
+computed: !CONTROL!GENERIC:STRESS=T or !CONTROL!CELL:MOVE=T; in
+eV/\AA$^3$ as $\frac{1}{V}\frac{dE}{d\epsilon}$, positive for tension, as in
+ASE), the valence charge (\texttt{sphere\_charges}) and, for
+spin-polarized runs, the spin moment (\texttt{magnetic\_moments}, $\mu_B$)
+inside the atomic spheres, and for fixed occupations the eigenvalues,
+occupations and k-points. The file is rewritten at every print step:
+\texttt{/results/converged} is 1 only for the final state of a run that
+stopped because it converged, and \texttt{stop\_reason} gives the reason.
+Files without \texttt{schema\_version} were
+written before 2026-12-11 and list the atoms in internal order.}
+
+\mbax{\key{READ}
+\vdescr{T: write the file}
+\vformat{logical}
+\vrules{optional}
+\vdefault{F}}
+
+\mbax{\key{FILE}
+\vdescr{name of the file}
+\vformat{character}
+\vrules{optional}
+\vdefault{root name of the run with the extension .h5}}
+
+%----------------------------------------------------------------------
 \block{!CONTROL!DFT}
 %----------------------------------------------------------------------
 \brules{optional}
@@ -1124,9 +1164,25 @@ parameterization of the Ceperley Alder quantum Monte Carlo calculation}
     exchange, PW91 correlation, RPBE exchange.
 
     Hybrid functionals with plane-wave exact exchange (PBE0, HSE06, SCAN0,
-    B3LYP) are not yet available.}
+    r$^2$SCAN0) are selected with the block {\tt !CONTROL!DFT!FOCK}
+    below; B3LYP is not available.}
     \vformat{integer or character}
               \vrules{optional} \vdefault{1}}
+
+\mbax{\key{GAMMASUPER}
+\vdescr{at the $\Gamma$ point ($\vec k=0$) store each real wave function
+on half of the plane-wave sphere, $\psi(-\vec G)=\psi^*(\vec G)$,
+instead of packing two real bands into one complex array. All
+eigensolvers, friction dynamics, forces, stress, spin polarization, the
+onsite hybrids and MPI give the results of the standard storage; the
+iterative solvers then also work on half-sphere arrays, which made
+Si$_{64}$ about 1.7 times faster. Other $\vec k$-points of the mesh keep
+the standard storage. No effect for non-collinear spinors and with
+{\tt TSCANDELOC=T}. Not yet with {\tt !CONTROL!DFT!FOCK}. Restart files
+are exchangeable between {\tt GAMMASUPER=T} and {\tt F}.}
+\vformat{logical}
+\vrules{optional}
+\vdefault{F}}
 
 \mbax{\key{TSCANDELOC}
 \vdescr{evaluate the orbital-tau meta-GGA, SCAN (TYPE=21) or r$^2$SCAN
@@ -1138,22 +1194,12 @@ and r$^2$SCAN0r.}
 \vdefault{F}}
 
 
-\mbax{\key{VDW}
-\vdescr{Adds van der Waals Interactions\cite{grimme10_jcp132_154104}. 
-The van der Waals interaction is described by an interatomic pair potential 
-that has a long-ranged $r^{-6}$ behavior and which is cut of smoothly 
-at short distances.}
+\mbax{\key{VDW}, \key{VDW-3BODY}
+\vdescr{removed. The input stops with a message. Use the block
+  {\tt !CONTROL!DFT!DISPERSION} for the D3 correction.}
 \vformat{logical}
-\vrules{optional (Untested)}
-\vdefault{F}}
-
-\mbax{\key{VDW-3BODY} 
-\vdescr{adds three-body interactions\cite{grimme10_jcp132_154104} to
-    the pair-wise van der Waals interactions of Grimme et al. (As of
-    March 2012, not yet recommended by Grimme)}
-\vformat{logical} 
-\vrules{optional, only used when VDW=T,  (Untested)} 
-\vdefault{F}}
+\vrules{not allowed}
+\vdefault{---}}
 
 
 \mbax{\key{ANGULARXC}
@@ -1269,6 +1315,91 @@ at short distances.}
 \vformat{real}
 \vrules{optional}
 \vdefault{0.6\,RBOX}}
+
+%----------------------------------------------------------------------
+\block{!CONTROL!DFT!DISPERSION}
+%----------------------------------------------------------------------
+\brules{optional} \bdescr{Dispersion correction. DFT-D3 of Grimme and
+  coworkers, with zero damping (J.\ Chem.\ Phys.\ 132, 154104 (2010)) or
+  Becke--Johnson damping (J.\ Comput.\ Chem.\ 32, 1456 (2011)), or DFT-D4
+  (Caldeweyher et al., J.\ Chem.\ Phys.\ 150, 154122 (2019)). D3 is part of
+  VESPAW. D4 is computed by the dftd4 library, as in VASP
+  ({\tt IVDW=13}), with charges from the EEQ model for the neutral cell,
+  the three-body term and the library defaults for the cutoffs. It needs
+  a build with {\tt -DCPPVAR\_DFTD4} in {\tt CPPFLAGS} and the library in
+  {\tt LIBS\_SCALAR} and {\tt LIBS\_PARALLEL}, for example
+  {\tt -L/path/to/dftd4/lib -ldftd4}. Any Fortran compiler works, because
+  VESPAW calls the C interface of the library. For D3 the
+  conventions are those of VASP 6.4 ({\tt IVDW=11} and {\tt 12}): the same
+  reference $C_6$ coefficients, radii and cutoffs, hard cutoffs, no
+  three-body term, and the same rule when the coordination number lies
+  far outside the reference values. For the same structure VESPAW and
+  VASP give the same dispersion energy. A difference of about $10^{-5}$ of
+  it remains because VESPAW converts units with CODATA 2018. The term
+  depends on the atomic positions and the cell only. Its energy, forces
+  and stress are added in every step and recomputed only when the
+  structure changes. The output lists the method, the parameters and
+  where they come from, and the energy appears as {\tt DISPERSION ENERGY}.
+  Example: \texttt{regression/si\_d3}.}
+
+\mbax{\key{METHOD}
+%
+\vdescr{{\tt 'D3BJ'} (Becke--Johnson damping, VASP {\tt IVDW=12}),
+  {\tt 'D3ZERO'} (zero damping, VASP {\tt IVDW=11}) or {\tt 'D4'}
+  (VASP {\tt IVDW=13}, needs the dftd4 library).}
+%
+\vformat{character}
+\vrules{optional}
+\vdefault{'D3BJ'}}
+
+\mbax{\key{FUNCTIONAL}
+%
+\vdescr{parameter set. {\tt 'AUTO'} takes it from the functional:
+  {\tt TYPE='PBE'}, {\tt 'RPBE'}, {\tt 'REVPBE'}, {\tt 'PBESOL'}, and
+  {\tt 'SCAN'} or {\tt 'R2SCAN'} with {\tt TSCANDELOC=T}. With
+  {\tt !FOCK AEXX=0.25} on PBE it is PBE0, and with {\tt HFSCREEN=0.2}
+  also HSE06. The onsite hybrids PBE0r and SCAN0r use the set of their
+  base functional, because their exact exchange acts only inside the
+  atomic spheres. Other functionals need the parameters in the input.
+  A name ({\tt 'PBE'}, {\tt 'PBE0'}, {\tt 'HSE06'}, {\tt 'RPBE'},
+  {\tt 'REVPBE'}, {\tt 'PBESOL'}, {\tt 'SCAN'}, {\tt 'R2SCAN'}) selects a
+  set directly. R2SCAN has no zero-damping set. All D3 values agree with
+  VASP 6.4, where VASP has them, and with s-dftd3 1.7. The D4 values are
+  those of dftd4 4.3 (PBE also equals the VASP default).}
+%
+\vformat{character}
+\vrules{optional}
+\vdefault{'AUTO'}}
+
+\mbax{\key{S6}, \key{S8}, \key{A1}, \key{A2}, \key{SR6}, \key{SR8}, \key{S9}
+%
+\vdescr{override single parameters of the set, as the VASP tags
+  {\tt VDW\_S6}, {\tt VDW\_S8}, {\tt VDW\_A1}, {\tt VDW\_A2} (in $a_0$)
+  and {\tt VDW\_SR}. {\tt A1} and {\tt A2} are used with {\tt 'D3BJ'}
+  and {\tt 'D4'}, {\tt SR6} and {\tt SR8} with {\tt 'D3ZERO'}. {\tt S9}
+  scales the three-body term of D4 (0 switches it off).}
+%
+\vformat{real}
+\vrules{optional}
+\vdefault{from the parameter set, S6=1, SR8=1, S9=1}}
+
+\mbax{\key{RADIUS}
+%
+\vdescr{cutoff of the D3 pair sum in \AA, as the VASP tag
+  {\tt VDW\_RADIUS}. Not used by D4.}
+%
+\vformat{real}
+\vrules{optional}
+\vdefault{50.2022}}
+
+\mbax{\key{CNRADIUS}
+%
+\vdescr{cutoff of the D3 coordination numbers in \AA, as the VASP tag
+  {\tt VDW\_CNRADIUS}. Not used by D4.}
+%
+\vformat{real}
+\vrules{optional}
+\vdefault{21.1671}}
 
 %----------------------------------------------------------------------
 \block{!CONTROL!DFT!NTBO}
@@ -1765,10 +1896,48 @@ will allow the wave functions to recover.}
   Requires \key{!PSIDYN OPTIMIZER='DAV'}, 'RMM' or 'CG'. Cannot be
   combined with \key{!AUTO}, \key{!THERMOSTAT}, \key{!WARMUP},
   \key{RANDOM[K]}, \key{!CONSTRAINTS}, QM-MM or the dimer method.
+\item 'SOCKET': the geometries come from an external program through a
+  socket with the i-PI protocol, for example ASE
+  (\texttt{vespaw.calculator.Vespaw}, \texttt{SocketIOCalculator}),
+  i-PI or PLUMED drivers. VESPAW connects to the server given by
+  \key{UNIX} or \key{HOST}/\key{PORT}, receives the first geometry
+  after the first SCF iteration, and after the SCF has converged at a
+  geometry sends the total (free) energy, the forces and the virial
+  $-dE/d\epsilon$, then waits for the next geometry. The SCF continues
+  from the wave functions of the previous geometry. The run ends when
+  the server sends EXIT or closes the connection. The server may move
+  the atoms, and with \key{!CELL MOVE=T} also the cell, which needs
+  \key{!GENERIC STRESS=T} for the virial. The plane-wave basis is kept
+  while the cell changes, as in VASP. The atoms are exchanged in the
+  order of the structure input, even though VESPAW sorts them by
+  species internally. The result carries a short JSON record
+  (\texttt{\{"converged": true, "nscf": 12\}}). Same requirements and
+  restrictions as 'LBFGS', and not with \key{!KPOINTS SYMMETRY=T}.
 \end{itemize}}
 \vformat{character}
 \vrules{optional}
 \vdefault{'MD'}}
+
+\mbax{\key{UNIX}
+\vdescr{SOCKET only: name of the UNIX socket; VESPAW connects to
+  \texttt{/tmp/ipi\_NAME}, as i-PI and ASE.}
+\vformat{character}
+\vrules{optional, exclusive with \key{HOST}}
+\vdefault{---}}
+
+\mbax{\key{HOST}, \key{PORT}
+\vdescr{SOCKET only: internet socket of the server, \key{HOST} as an
+  IPv4 address or 'localhost'.}
+\vformat{character, integer}
+\vrules{optional}
+\vdefault{'127.0.0.1', 31415}}
+
+\mbax{\key{TIMEOUT[S]}
+\vdescr{SOCKET only: how long VESPAW waits for the server to accept the
+  connection.}
+\vformat{real}
+\vrules{optional}
+\vdefault{600}}
 
 \mbax{\key{FMAX[EV/AA]}
 \vdescr{L-BFGS only: convergence criterion on the largest force on an atom.}
@@ -1796,9 +1965,9 @@ will allow the wave functions to recover.}
 \vdefault{10}}
 
 \mbax{\key{NSCFMAX}
-\vdescr{L-BFGS only: if the SCF has not converged after this number of
-  iterations at one geometry, the step is taken anyway (with a warning
-  in the protocol).}
+\vdescr{L-BFGS and SOCKET: if the SCF has not converged after this
+  number of iterations at one geometry, the step is taken (the result is
+  sent) anyway, with a warning in the protocol.}
 \vformat{integer}
 \vrules{optional}
 \vdefault{60}}
@@ -3467,8 +3636,14 @@ or if !STRUCTURE!SPECIES:NAME begins with the element symbol}
   derivative at RBOX as the first one ("box states"). $>0$: each further
   partial wave of a shell lies DEREF above the previous one and is obtained by
   outward integration at that energy. Only the HBS construction uses box
-  states; NDLSS setups place all partial waves of a shell at the valence
-  energy (energy-derivative recursion) and ignore DEREF. The best spacing is
+  states. For NDLSS setups, DEREF=0 keeps the CP-PAW choice: every further
+  partial wave is the next bound node-less state of the atom in its box, so its
+  energy depends on the box size. DEREF$>0$ instead solves each further partial
+  wave at the fixed energy max($\epsilon_{\rm prev}$, $\epsilon_{\rm val}$)+DEREF
+  by outward integration, where $\epsilon_{\rm val}$ is the highest valence
+  level of the atom. This is the energy expansion of Bl\"ochl and F\"orst
+  (arXiv:1210.5937). A small DEREF approaches the Taylor expansion about the
+  valence energy. The best spacing is
   element dependent (bcc Mo, HBS\_SC, PBE: lattice constant +0.79\,\% with box
   states, $-0.05$\,\% with DEREF=0.25; fcc Cu, HBS: $-0.67$\,\% with box states,
   $-0.87$\,\% with 0.5 and a broken setup with 0.25, where the partial waves
@@ -3476,6 +3651,21 @@ or if !STRUCTURE!SPECIES:NAME begins with the element symbol}
 \vformat{real}
 \vrules{optional}
 \vdefault{0.}}
+
+\mbax{\key{MATCHAE}
+\vdescr{HBS only. T: the pseudo partial waves are matched to the
+  all-electron partial waves outside the cutoff radius. F (CP-PAW): they are
+  matched to the node-reduced partial waves, which lack the tail of the
+  orthogonalization to the core states. For a shallow core this tail reaches
+  beyond the cutoff radius into the neighbouring spheres, and the setup is
+  then not transferable: fcc Cu with ZV=11 (3s3p in the core) gives a volume
+  error of $-4.1$\,\% with F and $+1.2$\,\% with T (VASP $+1.0$\,\%), bcc Fe with
+  ZV=8 $-3.9$\,\% and $+0.6$\,\%. With T the node count of the pseudo partial
+  wave is still taken from the node-reduced wave. Setups with the semicore
+  shell in the valence are hardly affected.}
+\vformat{logical}
+\vrules{optional}
+\vdefault{F}}
 
 \mbax{\key{TYPE} 
  \vdescr{Augmentation method. Allowed values are 'NDLSS', 'HBS' and 'KERKER'.}

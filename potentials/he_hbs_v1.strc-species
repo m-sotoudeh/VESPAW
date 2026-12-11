@@ -1,0 +1,14 @@
+# HE -- HBS (ZV 2) with MATCHAE=T, two s partial waves, radii 0.4 RCOV, promoted 2026-12-09.
+# ACWF volume error fcc/bcc: he_ndlss_v0 (one projector) +6.19/+5.25 %  ->  he_hbs_v1 +0.44/+0.50 %
+#   (radii 0.7: +3.18/+3.20, 0.5: +0.86/+1.05, 0.3: +0.74/+0.24 % with a noisy E(V) at 80 Ry)
+#   (regression_hard/setup_verification, fit_80ry.txt, one k-mesh per EOS)
+  !SPECIES NAME='HE' NPRO=2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='HE_HBS_V1' EL='HE' ZV=2. TYPE='HBS' MATCHAE=T
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.4 0.4 0.4 0.4
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.4 !END
+      !CORE POW=3. RC/RCOV=0.4 !END
+    !END
+  !END

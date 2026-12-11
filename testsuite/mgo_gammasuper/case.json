@@ -1,0 +1,75 @@
+{
+ "description": "Gamma-point half-sphere storage (GAMMASUPER=T) with the onsite hybrid PBE-SL0r: primitive MgO, Gamma only, O displaced 0.02 along the first axis. The onsite (NTBO) density matrix, Hamiltonian and force term must reproduce the standard storage. Each run: Davidson from scratch, then RMM-DIIS from that restart (cold-start RMM with onsite hybrids is fragile)",
+ "inputs": [
+  "mgo.cntl",
+  "mgo.strc"
+ ],
+ "timeout": 1800,
+ "defaults": {
+  "@NSTEP@": "200",
+  "@GS@": "T",
+  "@START@": "T",
+  "@PSIDYN@": "OPTIMIZER='DAV' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12"
+ },
+ "runs": {
+  "std": {
+   "stages": [
+    {
+     "subs": {
+      "@GS@": "F"
+     }
+    },
+    {
+     "subs": {
+      "@GS@": "F",
+      "@START@": "F",
+      "@PSIDYN@": "OPTIMIZER='RMM' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12"
+     }
+    }
+   ]
+  },
+  "gs": {
+   "stages": [
+    {
+     "subs": {
+      "@GS@": "T"
+     }
+    },
+    {
+     "subs": {
+      "@GS@": "T",
+      "@START@": "F",
+      "@PSIDYN@": "OPTIMIZER='RMM' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12"
+     }
+    }
+   ]
+  }
+ },
+ "agree": [
+  {
+   "runs": [
+    "std",
+    "gs"
+   ],
+   "quantity": "energy",
+   "tol": 2e-08
+  },
+  {
+   "runs": [
+    "std",
+    "gs"
+   ],
+   "quantity": "force:O_2:x",
+   "tol": 2e-05
+  },
+  {
+   "runs": [
+    "std",
+    "gs"
+   ],
+   "quantity": "dedeps_trace",
+   "tol": 0.0005
+  }
+ ],
+ "checks": []
+}

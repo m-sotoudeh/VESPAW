@@ -808,6 +808,13 @@ LOGICAL(4),SAVE:: TFIRST=.TRUE.
       NNX=NNXPERATOM*NAT
       ALLOCATE(NNLIST(5,NNX))
       CALL LMTO$NEIGHBORLIST(RBAS,NAT,R0,RC,NNX,NNS,NNLIST)
+      IF(NNS.GT.NNX) THEN
+!       == LARGE COVALENT RADII OR SMALL CELLS: REDO WITH THE COUNTED SIZE ====
+        DEALLOCATE(NNLIST)
+        NNX=NNS
+        ALLOCATE(NNLIST(5,NNX))
+        CALL LMTO$NEIGHBORLIST(RBAS,NAT,R0,RC,NNX,NNS,NNLIST)
+      END IF
       DEALLOCATE(RC)
 !
 !     ==========================================================================
@@ -3475,6 +3482,7 @@ COMPLEX(8)  :: PHASE
           CALL WAVES_SELECTWV(IKPT,ISPIN)
           CALL PLANEWAVE$SELECT(GSET%ID)
           CALL PLANEWAVE$GETL4('TINV',TINV)
+      IF(GSET%TSUPER) TINV=.FALSE. ! GAMMASUPER: ONE REAL BAND PER SLOT, NOT PAIRS
           NBH=THIS%NBH
           NB=THIS%NB
           DO NN=1,NND
@@ -3702,6 +3710,7 @@ COMPLEX(8)  :: PHASE
           CALL WAVES_SELECTWV(IKPT,ISPIN)
           CALL PLANEWAVE$SELECT(GSET%ID)
           CALL PLANEWAVE$GETL4('TINV',TINV)
+      IF(GSET%TSUPER) TINV=.FALSE. ! GAMMASUPER: ONE REAL BAND PER SLOT, NOT PAIRS
           NBH=THIS%NBH
           NB=THIS%NB
           DO NN=1,NND
@@ -3876,6 +3885,7 @@ COMPLEX(8)  :: PHASE
           CALL WAVES_SELECTWV(IKPT,ISPIN)
           CALL PLANEWAVE$SELECT(GSET%ID)
           CALL PLANEWAVE$GETL4('TINV',TINV)
+      IF(GSET%TSUPER) TINV=.FALSE. ! GAMMASUPER: ONE REAL BAND PER SLOT, NOT PAIRS
           NBH=THIS%NBH
           NB=THIS%NB
           IF(.NOT.ASSOCIATED(THIS%HTBC_NEW)) &
@@ -5105,6 +5115,19 @@ INTEGER(4)            :: IDIMD
 CHARACTER(128) :: STRING
 REAL(8)   ,ALLOCATABLE:: T(:,:),UNT(:,:),MYMAT(:,:)
       REAL(8)               :: HFSCALE
+!     == GPU BUILD: U-TENSOR CONTRACTION AS TWO MATRIX-VECTOR PRODUCTS WITH ==
+!     == U PERMUTED TO UP((K,J),(L,I))=U(I,J,K,L), CACHED PER SPECIES       ==
+      TYPE UPERM_TYPE
+        INTEGER(4)            :: N=0
+        REAL(8)               :: USUM=0.D0
+        REAL(8),ALLOCATABLE   :: M(:,:)
+      END TYPE UPERM_TYPE
+      TYPE(UPERM_TYPE),ALLOCATABLE,SAVE :: UPC(:)
+      LOGICAL(4),EXTERNAL   :: GPU$ON
+      LOGICAL(4)            :: TUPF
+      INTEGER(4)            :: NU2,IS2
+      REAL(8)               :: USUMX
+      REAL(8)   ,ALLOCATABLE:: YU1(:),YU2(:)
       LOGICAL(4)            :: TACTIVE ! DOES THIS ATOM CONTRIBUTE?
 !     == SCAN0R BUG FIX (2026-09-04): DCTYPE-VS-TYPE REFERENCE-FUNCTIONAL-     ==
 !     == SWAP LOCALS -- SEE THE FIX BLOCK BELOW AND THE DEV NOTES "KNOWN   ==
@@ -5252,6 +5275,7 @@ PRINT*,'LHFW=',LHFWEIGHT,' GHFW=',HFWEIGHT
 !       ========================================================================
 !       == CALCULATE U-TENSOR                                                 ==
 !       ========================================================================
+CALL TIMING$CLOCKON('NTBO:UX')
         ALLOCATE(U(LMNXT,LMNXT,LMNXT,LMNXT))
         U=POTPAR1(ISP)%TAILED%U
 !
@@ -5296,6 +5320,43 @@ PRINT*,'LHFW=',LHFWEIGHT,' GHFW=',HFWEIGHT
         EAT=0.D0
         QSPIN=0.D0
         HT(:,:,:)=0.D0
+        TUPF=GPU$ON()
+        IF(TUPF) THEN
+!         == SAME SUMS AS THE LOOP BELOW, IN A DIFFERENT ORDER (GPU BUILD) ==
+          NU2=LMNXT*LMNXT
+          IF(.NOT.ALLOCATED(UPC)) ALLOCATE(UPC(SIZE(POTPAR1)))
+          USUMX=SUM(U)
+          IF(UPC(ISP)%N.NE.LMNXT.OR.UPC(ISP)%USUM.NE.USUMX) THEN
+            IF(ALLOCATED(UPC(ISP)%M)) DEALLOCATE(UPC(ISP)%M)
+            ALLOCATE(UPC(ISP)%M(NU2,NU2))
+            DO L=1,LMNXT
+              DO K=1,LMNXT
+                DO J=1,LMNXT
+                  DO I=1,LMNXT
+                    UPC(ISP)%M(K+(J-1)*LMNXT,L+(I-1)*LMNXT)=U(I,J,K,L)
+                  ENDDO
+                ENDDO
+              ENDDO
+            ENDDO
+            UPC(ISP)%N=LMNXT
+            UPC(ISP)%USUM=USUMX
+          END IF
+          DO I=1,LMNXT
+            DO J=1,LMNXT
+              QSPIN(:NDIMD)=QSPIN(:NDIMD) &
+       &                   +POTPAR1(ISP)%TAILED%OVERLAP(I,J)*DT(J,I,:)
+            ENDDO
+          ENDDO
+          ALLOCATE(YU1(NU2),YU2(NU2))
+          DO IS2=1,NDIMD
+            CALL DGEMV('N',NU2,NU2,1.D0,UPC(ISP)%M,NU2,DT(:,:,IS2),1,0.D0,YU1,1)
+            CALL DGEMV('T',NU2,NU2,1.D0,UPC(ISP)%M,NU2,DT(:,:,IS2),1,0.D0,YU2,1)
+            EX=EX-0.25D0*DOT_PRODUCT(RESHAPE(DT(:,:,IS2),(/NU2/)),YU1)
+            HT(:,:,IS2)=HT(:,:,IS2)-0.25D0*RESHAPE(YU1+YU2,(/LMNXT,LMNXT/))
+          ENDDO
+          DEALLOCATE(YU1,YU2)
+        END IF
+        IF(.NOT.TUPF) THEN
         DO I=1,LMNXT
           DO J=1,LMNXT
             QSPIN(:NDIMD)=QSPIN(:NDIMD) &
@@ -5321,6 +5382,7 @@ PRINT*,'LHFW=',LHFWEIGHT,' GHFW=',HFWEIGHT
             ENDDO
           ENDDO
         ENDDO
+        END IF ! TUPF
         IF(TCTE) THEN
           CALL LMTO_EXPANDLOCALWITHCTE('BACK',IAT,NDIMD,LMNX,LMNXT,H,HT)
         ELSE
@@ -5332,10 +5394,12 @@ PRINT*,'TOTAL VALENCE CHARGE ON ATOM=..............',IAT,QSPIN(1)
 PRINT*,'TOTAL SPIN[HBAR/2] ON ATOM=................',IAT,QSPIN(2:NDIMD)
 PRINT*,'EXACT VALENCE EXCHANGE ENERGY FOR ATOM=....',IAT,EX
         EAT=EAT+EX
+CALL TIMING$CLOCKOFF('NTBO:UX')
         EX=0.D0
 !       ========================================================================
 !       == ADD CORE VALENCE EXCHANGE                                          ==
 !       ========================================================================
+CALL TIMING$CLOCKON('NTBO:CV')
         IF(HYBRIDSETTING(ISP)%TCV) THEN
 IF(.TRUE.) THEN
           CALL LMTO_CVX_ACTONPHI(IAT,HFWEIGHT*HFSCALE,EX)
@@ -5384,6 +5448,7 @@ END IF
 PRINT*,'CORE VALENCE EXCHANGE ENERGY FOR ATOM=.....',IAT,EX
           EX=0.D0
         END IF
+CALL TIMING$CLOCKOFF('NTBO:CV')
 !
 !       ========================================================================
 !       == DOUBLE COUNTING CORRECTION (EXCHANGE ONLY)                         ==
@@ -6592,6 +6657,7 @@ PRINT*,'ENERGY FROM LMTO INTERFACE ',EXTOT
       REAL(8)               :: VAL5(5),VXC5(5),V2XC5(5,5),V3XC5(5,5,5)
       REAL(8)               :: XVAL(NR,5,LMRX)
       REAL(8)               :: XDER(NR,5,LMRX)
+      REAL(8)               :: XV(5,LMRX),XD(5,LMRX),WK ! ONE RADIAL POINT
       REAL(8)               :: PI,FOURPI
       REAL(8)               :: Y0
       INTEGER(4)            :: IR,L,II,ISPIN,ISPIN1,ISPIN2,I,J
@@ -6755,30 +6821,49 @@ PRINT*,'ENERGY FROM LMTO INTERFACE ',EXTOT
       FXC(:)=0.D0
       XDER(:,:,:)=0.D0
       VCUT(:)=0.D0
+!     == THE RADIAL POINTS ARE INDEPENDENT (EACH WRITES ONLY ITS OWN IR), SO ==
+!     == THREADS GIVE BIT-IDENTICAL RESULTS. ONE SERIAL CALL FIRST, SO THAT ==
+!     == THE DFT OBJECT IS INITIALIZED BEFORE THE THREADS READ IT.          ==
+      DO IR=1,NR
+        IF(XVAL(IR,1,1).LE.0.D0) CYCLE
+        VAL5(:)=XVAL(IR,:,1)*Y0
+        CALL DFT3(VAL5,EXC1,VXC5,V2XC5,V3XC5)
+        EXIT
+      ENDDO
+!     == EACH POINT WORKS ON LOCAL COPIES XV, XD, WK (SAME OPERATIONS IN   ==
+!     == THE SAME ORDER) AND STORES ONCE. STATIC BLOCKS OF IR PER THREAD,   ==
+!     == SO THREADS DO NOT SHARE CACHE LINES OF XDER AND FXC.             ==
+!$omp parallel do schedule(static) default(shared) &
+!$omp private(IR,VAL5,EXC1,VXC5,V2XC5,V3XC5,LM,I,J,XV,XD,WK)
       DO IR=1,NR
 !       ==  CYCLE IF THE TOTAL DENSITY VANISHES ================================
         IF(XVAL(IR,1,1).LE.0.D0) CYCLE
+        DO LM=1,LMRX
+          XV(:,LM)=XVAL(IR,:,LM)
+        ENDDO
 !       == NOW CALL DFT ROUTINE ================================================
-        VAL5(:)=XVAL(IR,:,1)*Y0
+        VAL5(:)=XV(:,1)*Y0
         CALL DFT3(VAL5,EXC1,VXC5,V2XC5,V3XC5)
 
 !       == NOW CALCULATE ENERGY DENSITY AND DERIVATIVES ========================
-        FXC(IR)     =FOURPI*EXC1
-        XDER(IR,:,1)=FOURPI*VXC5(:)*Y0
+        WK=FOURPI*EXC1
+        XD(:,1)=FOURPI*VXC5(:)*Y0
+        XD(:,2:LMRX)=0.D0
         DO LM=2,LMRX
           DO I=1,IMAX        ! IMAX=<5 
             DO J=1,IMAX
-              FXC(IR)=FXC(IR)+0.5D0*XVAL(IR,I,LM)*V2XC5(I,J)*XVAL(IR,J,LM)
-              XDER(IR,:,1)=XDER(IR,:,1) &
-       &                  +0.5D0*Y0*XVAL(IR,I,LM)*V3XC5(:,I,J)*XVAL(IR,J,LM)
-              XDER(IR,I,LM)=XDER(IR,I,LM)+0.5D0*V2XC5(I,J)*XVAL(IR,J,LM)
-              XDER(IR,J,LM)=XDER(IR,J,LM)+0.5D0*V2XC5(I,J)*XVAL(IR,I,LM)
+              WK=WK+0.5D0*XV(I,LM)*V2XC5(I,J)*XV(J,LM)
+              XD(:,1)=XD(:,1)+0.5D0*Y0*XV(I,LM)*V3XC5(:,I,J)*XV(J,LM)
+              XD(I,LM)=XD(I,LM)+0.5D0*V2XC5(I,J)*XV(J,LM)
+              XD(J,LM)=XD(J,LM)+0.5D0*V2XC5(I,J)*XV(I,LM)
             ENDDO
           ENDDO
         ENDDO
-        VCUT(IR)    =FXC(IR)
-        FXC(IR)     =FXC(IR)*CUT(IR)
-        XDER(IR,:,:)=XDER(IR,:,:)*CUT(IR)
+        VCUT(IR)    =WK
+        FXC(IR)     =WK*CUT(IR)
+        DO LM=1,LMRX
+          XDER(IR,:,LM)=XD(:,LM)*CUT(IR)
+        ENDDO
       ENDDO
       CALL RADIAL$INTEGRAL(GID,NR,FXC(:)*R(:)**2,EXC)
       CALL TRACE$PASS('AFTER DFT')
@@ -7297,6 +7382,7 @@ IF(IAT.NE.1) RETURN
 !     == TAKING THE REAL PART IS NOT APPROXIMATION: ONLY THE REAL PART OF THE 
 !     == DENSITY MATRIX IN (TXYZ) REPRESENTATION CONTRIBUTES TO THE DENSITY. 
       DENMAT1=CMPLX(DENMAT,KIND=8)
+CALL TIMING$CLOCKON('DC:RHO')
       ALLOCATE(RHO_LOC(NR,LMRX,NDIMD))
       DO IDIM=1,NDIMD
         CALL AUGMENTATION_RHO(NR,LNX,LOX,CHI &
@@ -7310,6 +7396,7 @@ IF(IAT.NE.1) RETURN
       ALLOCATE(RHO_ALL(NR,LMRX,NDIMD))
       CALL LMTOAUGMENTATION$GETRHO(GID,NR,LMRX,NDIMD,RHO_ALL)
       RHO_ALL(:,1,1)=RHO_ALL(:,1,1)+AECORE(:)
+CALL TIMING$CLOCKOFF('DC:RHO')
 !
 !     ==========================================================================
 !     ==  CUTOFF FUNCTION FOR EXCHANGE-CORRELATION INTEGRAL                   ==
@@ -7325,6 +7412,7 @@ IF(IAT.NE.1) RETURN
 !
 !     == EXCHANGE CORRELATION OF THE TOTAL DENSITY INCLUDING CORE ==============
 !     == CALL TEST_RADXC_WITHCUT(GID,NR,LMRX,NDIMD,RHO_ALL)
+CALL TIMING$CLOCKON('DC:XC')
       CALL DFT$GETL4('TSCAN',TSCAN)
       IF(TSCAN.AND.NDIMD.NE.1.AND.NDIMD.NE.2) THEN
         CALL ERROR$MSG('TSCAN (DFT TYPE=21) SUPPORTS NDIMD=1 (SPIN-')
@@ -7453,14 +7541,19 @@ IF(IAT.NE.1) RETURN
 !     ==========================================================================
 !     ==  EXTRACT HAMILTON CONTRIBUTIONS                                      ==
 !     ==========================================================================
+CALL TIMING$CLOCKOFF('DC:XC')
       HAM1=(0.D0,0.D0)
+CALL TIMING$CLOCKON('DC:EXPECT')
       CALL LMTO_EXPECT(GID,NR,NDIMD,LNX,LOX,LMNX,LMRX,POT_LOC,CHI,HAM1)
+CALL TIMING$CLOCKOFF('DC:EXPECT')
       HAM=REAL(HAM1)
 !
 !     == POTENTIAL ENTERS WITH NEGATIVE SIGN, BECAUSE THE LOCAL EXCHANGE =======
 !     == CONTRIBUTION IS TO BE SUBTRACTED FROM THE ONE-CENTER HAMILTONIAN. =====
 !     == SIMILARLY THE SCALE FACTOR HFWEIGHT IS APPLIED AT THIS POINT. =========
+CALL TIMING$CLOCKON('DC:ADDPOT')
       CALL LMTOAUGMENTATION$ADDPOT(GID,NR,LMRX,NDIMD,-POT_ALL*HFSCALE)
+CALL TIMING$CLOCKOFF('DC:ADDPOT')
 !
 !     ==========================================================================
 !     ==  TSCAN ONLY: THE GRADIENT-GRADIENT (TAU_ALL) HAMILTONIAN CONTRIBUTION==
@@ -8107,9 +8200,19 @@ END MODULE LMTOAUGMENTATION_MODULE
       REAL(8)               :: CG
       REAL(8)               :: SVAR
       REAL(8)               :: R(NR)
+      LOGICAL(4)            :: TNZ(LMRX) ! AEPOT(:,LM3,:) NOT IDENTICALLY ZERO
+      LOGICAL(4)            :: TADD      ! SOMETHING WAS ADDED TO AEDMU
+      INTEGER(4)            :: LMX3
 !     **************************************************************************
       CALL RADIAL$R(GID,NR,R)
       DATH(:,:,:)=0.D0
+!     == TERMS WITH AN IDENTICALLY ZERO POTENTIAL COMPONENT ADD EXACTLY 0 ==
+!     == TO AEDMU, AND A PAIR WITH AEDMU=0 ADDS EXACTLY 0 TO DATH, SO THEY ==
+!     == ARE SKIPPED (THE DOUBLE-COUNTING POTENTIAL OF LMTO_SIMPLEDC_NEW_NEW==
+!     == HAS ONLY LM=1). THE RESULT IS BIT-IDENTICAL.                     ==
+      DO LMX3=1,LMRX
+        TNZ(LMX3)=ANY(AEPOT(:,LMX3,:).NE.0.D0)
+      ENDDO
       LMN1=0
       DO LN1=1,LNX
         L1=LOX(LN1)
@@ -8128,14 +8231,18 @@ END MODULE LMTOAUGMENTATION_MODULE
 !             ==  OF PARTIAL WAVES                                            ==
 !             ==================================================================
               AEDMU(:,:)=0.D0
+              TADD=.FALSE.
               DO LM3=1,LMRX
+                IF(.NOT.TNZ(LM3)) CYCLE
                 CALL CLEBSCH(LM1,LM2,LM3,CG)
                 IF(CG.NE.0.D0) THEN
+                  TADD=.TRUE.
                   DO ISPIN=1,NDIMD
                     AEDMU(:,ISPIN)=AEDMU(:,ISPIN)+CG*AEPOT(:,LM3,ISPIN)
                   ENDDO
                 END IF
               ENDDO
+              IF(.NOT.TADD) CYCLE
 !     
 !             ==================================================================
 !             ==  PERFORM NOW THE INTEGRATION                                 ==
@@ -13026,6 +13133,7 @@ STOP 'FORCED STOP IN LMTO_TESTDENMAT_1CENTER'
       CALL WAVES_SELECTWV(IKPT0,ISPIN0)
       CALL PLANEWAVE$SELECT(GSET%ID)
       CALL PLANEWAVE$GETL4('TINV',TINV)
+      IF(GSET%TSUPER) TINV=.FALSE. ! GAMMASUPER: ONE REAL BAND PER SLOT, NOT PAIRS
       NB=THIS%NB
       NBH=THIS%NBH
       NPRO=MAP%NPRO

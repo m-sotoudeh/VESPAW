@@ -1,0 +1,30 @@
+#########################################################################################
+##  parameter file for configure --with-parmfile=...                                  ##
+##  nvfortran CPU-only build (no OpenACC). Stage-0 check that the code is clean under nvfortran.
+##  JUSTUS 2: NVIDIA HPC SDK 25.7 (CUDA 12.9) in $HOME/sw/nvhpc, FFTW3 from the       ##
+##  conda env in vespaw_oh/prefix/env (C library, compiler independent).               ##
+##  BLAS/LAPACK: the SDK's own (OpenBLAS-based, NV OpenMP runtime).                     ##
+##  HDF5 output is off: the conda HDF5 Fortran modules are gfortran-only.              ##
+##  Load the SDK before configure, make and runs: source ~/vespaw_gpu/env_nvhpc.sh  ##
+#########################################################################################
+ARCH="nvhpc_cpu"
+TPARALLEL="T"
+SPECIAL="none"
+BLASDIR="/home/ul/ul_helmhol/ul_bms28/sw/nvhpc/Linux_x86_64/25.7/compilers"
+LAPACKDIR="/home/ul/ul_helmhol/ul_bms28/sw/nvhpc/Linux_x86_64/25.7/compilers"
+FFTDIR="/home/ul/ul_helmhol/ul_bms28/vespaw_oh/prefix/env"
+MPIDIR="/home/ul/ul_helmhol/ul_bms28/sw/nvhpc/Linux_x86_64/25.7/comm_libs/12.9/hpcx/hpcx-2.22.1/ompi"
+FFT_HEADER="/home/ul/ul_helmhol/ul_bms28/vespaw_oh/prefix/env/include/fftw3.f03"
+MPI_HEADER="/home/ul/ul_helmhol/ul_bms28/sw/nvhpc/Linux_x86_64/25.7/comm_libs/12.9/hpcx/hpcx-2.22.1/ompi/include/mpif.h"
+COMPILER_SCALAR="/home/ul/ul_helmhol/ul_bms28/sw/nvhpc/Linux_x86_64/25.7/compilers/bin/nvfortran -mp "
+COMPILER_PARALLEL="/home/ul/ul_helmhol/ul_bms28/sw/nvhpc/Linux_x86_64/25.7/comm_libs/12.9/hpcx/hpcx-2.22.1/ompi/bin/mpifort -mp "
+FCFLAGS_NONE="-c "
+FCFLAGS_OPT="-c -O2"
+FCFLAGS_PROF="-c -O2 -Mprof=func"
+FCFLAGS_DBG="-c -g -O0 -Mbounds -traceback"
+LDFLAGS_SCALAR="-I${OBJDIR} -L${OBJDIR} -L/home/ul/ul_helmhol/ul_bms28/vespaw_oh/prefix/env/lib -Wl,-rpath,/home/ul/ul_helmhol/ul_bms28/vespaw_oh/prefix/env/lib"
+LDFLAGS_PARALLEL="-I${OBJDIR} -L${OBJDIR} -L/home/ul/ul_helmhol/ul_bms28/vespaw_oh/prefix/env/lib -Wl,-rpath,/home/ul/ul_helmhol/ul_bms28/vespaw_oh/prefix/env/lib"
+LIBS_SCALAR="-lfftw3 -llapack -lblas -mp  "
+LIBS_PARALLEL="-lfftw3 -llapack -lblas -mp  "
+CPPFLAGS="-DCPPVAR_FFT_FFTW3 -DCPPVAR_BLAS_OPENBLAS -DCPPVAR_U77  "
+FEXT="f90"

@@ -134,6 +134,7 @@ CALL TRACE$PASS('OCCU')
 !     ==================================================================
 CALL TRACE$PASS('DFT')
       CALL DFT$REPORT(NFILO)
+      CALL DISP$REPORT(NFILO)
 !
 !     ==================================================================
 !     == ATOM SPECIES                                                 ==
@@ -1101,6 +1102,7 @@ CALL TRACE$PASS('DONE')
 !     ...1.........2.........3.........4.........5.........6.........7.........8
       SUBROUTINE READIN_DFT(LL_CNTL_)
       USE LINKEDLIST_MODULE
+      USE STRINGS_MODULE
       IMPLICIT NONE
       TYPE(LL_TYPE),INTENT(IN) :: LL_CNTL_
       TYPE(LL_TYPE)            :: LL_CNTL
@@ -1114,6 +1116,8 @@ CALL TRACE$PASS('DONE')
       CHARACTER(8)             :: VALTYPE
       CHARACTER(32)            :: TYPENAME
       CHARACTER(16)            :: ANGXC
+      CHARACTER(32)            :: CH32SVAR1
+      REAL(8)                  :: SVAR1
 !     **************************************************************************
                           CALL TRACE$PUSH('READIN_DFT')
       LL_CNTL=LL_CNTL_
@@ -1209,24 +1213,85 @@ CALL TRACE$PASS('DONE')
       END IF
 !
 !     ==========================================================================
-!     == VAN DER WAALS INTERFACE                                              ==
+!     == DISPERSION CORRECTION  !CONTROL!DFT!DISPERSION                       ==
+!     ==   METHOD      'D3BJ' (DEFAULT), 'D3ZERO' OR 'D4' (DFTD4 LIBRARY)      ==
+!     ==   FUNCTIONAL  PARAMETER SET, 'AUTO' (DEFAULT) = FROM THE FUNCTIONAL   ==
+!     ==   S6,S8,SR6,SR8,A1,A2,S9  OVERRIDE THE SET (A2 IN BOHR, AS VDW_A2)   ==
+!     ==   RADIUS      PAIR CUTOFF IN ANGSTROM (DEFAULT 50.2, AS VASP)          ==
+!     ==   CNRADIUS    COORDINATION-NUMBER CUTOFF IN ANGSTROM (DEFAULT 21.2)    ==
+!     ==   THE OLD KEYWORDS VDW AND VDW-3BODY ARE NO LONGER READ               ==
 !     ==========================================================================
       CALL LINKEDLIST$EXISTD(LL_CNTL,'VDW',1,TCHK)
-      IF(TCHK)CALL LINKEDLIST$GET(LL_CNTL,'VDW',1,TCHK)
+      CALL LINKEDLIST$EXISTD(LL_CNTL,'VDW-3BODY',1,TCHK1)
+      IF(TCHK.OR.TCHK1) THEN
+        CALL ERROR$MSG('!DFT VDW= AND VDW-3BODY= HAVE BEEN REPLACED BY THE BLOCK')
+        CALL ERROR$MSG('!DISPERSION METHOD=''D3BJ'' (OR ''D3ZERO'') !END INSIDE !DFT')
+        CALL ERROR$STOP('READIN_DFT')
+      END IF
+      CALL LINKEDLIST$EXISTL(LL_CNTL,'DISPERSION',1,TCHK)
       IF(TCHK) THEN
-        CALL VDW$SETL4('ON',TCHK)
-!       == SET ISOLATE OBJECT TO ON. DECOUPLE IS OFF PER DEFAULT 
-        CALL ISOLATE$SETL4('ON',.TRUE.)
-        CALL LINKEDLIST$EXISTD(LL_CNTL,'VDW-3BODY',1,TCHK)
-        IF(TCHK)CALL LINKEDLIST$GET(LL_CNTL,'VDW-3BODY',1,TCHK)
-        CALL VDW$SETL4('E63',TCHK)
-        IF(ILDA.EQ.10) THEN
-          CALL VDW$SETCH('FUNCTIONAL','PBE')
-        ELSE
-          CALL ERROR$MSG("GRIMME'S VAN DER WAALS CORRECTION")
-          CALL ERROR$MSG('INCLUDED ONLY FOR PBE0 FUNCTIONAL (ILDA=10)')
-          CALL ERROR$STOP('READIN_DFT')
+        CALL LINKEDLIST$SELECT(LL_CNTL,'DISPERSION')
+        CALL READIN_BLOCKON(LL_CNTL,TCHK)
+        IF(TCHK) THEN
+          CALL DISP$SETL4('ON',.TRUE.)
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'METHOD',1,TCHK1)
+          IF(TCHK1) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'METHOD',1,CH32SVAR1)
+            CALL DISP$SETCH('METHOD',+CH32SVAR1)
+          END IF
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'FUNCTIONAL',1,TCHK1)
+          IF(TCHK1) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'FUNCTIONAL',1,CH32SVAR1)
+            CALL DISP$SETCH('FUNCTIONAL',+CH32SVAR1)
+          END IF
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'S6',1,TCHK1)
+          IF(TCHK1) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'S6',1,SVAR)
+            CALL DISP$SETR8('S6',SVAR)
+          END IF
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'S8',1,TCHK1)
+          IF(TCHK1) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'S8',1,SVAR)
+            CALL DISP$SETR8('S8',SVAR)
+          END IF
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'SR6',1,TCHK1)
+          IF(TCHK1) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'SR6',1,SVAR)
+            CALL DISP$SETR8('SR6',SVAR)
+          END IF
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'SR8',1,TCHK1)
+          IF(TCHK1) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'SR8',1,SVAR)
+            CALL DISP$SETR8('SR8',SVAR)
+          END IF
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'A1',1,TCHK1)
+          IF(TCHK1) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'A1',1,SVAR)
+            CALL DISP$SETR8('A1',SVAR)
+          END IF
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'A2',1,TCHK1)
+          IF(TCHK1) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'A2',1,SVAR)
+            CALL DISP$SETR8('A2',SVAR)
+          END IF
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'S9',1,TCHK1)
+          IF(TCHK1) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'S9',1,SVAR)
+            CALL DISP$SETR8('S9',SVAR)
+          END IF
+          CALL CONSTANTS$GET('ANGSTROM',SVAR1)
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'RADIUS',1,TCHK1)
+          IF(TCHK1) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'RADIUS',1,SVAR)
+            CALL DISP$SETR8('RCUT',SVAR*SVAR1)
+          END IF
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'CNRADIUS',1,TCHK1)
+          IF(TCHK1) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'CNRADIUS',1,SVAR)
+            CALL DISP$SETR8('CNCUT',SVAR*SVAR1)
+          END IF
         END IF
+        CALL LINKEDLIST$SELECT(LL_CNTL,'..')
       END IF
 !
 !     ==========================================================================
@@ -1646,6 +1711,7 @@ CALL TRACE$PASS('DONE')
       INTEGER(4)            :: NRMMXVAL
       INTEGER(4)            :: MIXNHISTORYVAL
       INTEGER(4)            :: RMMDELAYVAL
+      CHARACTER(32)         :: FORCESTEP
 !     **************************************************************************
                            CALL TRACE$PUSH('READIN_PSIDYN')
       LL_CNTL=LL_CNTL_
@@ -1667,6 +1733,21 @@ CALL TRACE$PASS('DONE')
       CALL LINKEDLIST$GET(LL_CNTL,'FORCES',1,TCHK1)
       IF(TCHK1) CALL WAVES$SETL4('FORCE',TCHK1)
       CALL FORCESTRESS$SETL4('FORCES',TCHK1)
+!     == FORCESTEP='EVERY' (DEFAULT): FORCES IN EVERY STEP. 'FINAL': WITH    ==
+!     == ATOMS AT REST, THE WAVE-FUNCTION AND FOCK FORCE TERMS ONLY IN THE   ==
+!     == LAST STEP, WHOSE FORCES ARE REPORTED (SAME FINAL FORCES, CHEAPER   ==
+!     == SCF, E.G. MLIP TRAINING DATA). FORCES OF EARLIER STEPS (TRAJECTORY)==
+!     == THEN LACK THESE TERMS. MOVING ATOMS ALWAYS GET FORCES EVERY STEP.  ==
+      CALL LINKEDLIST$EXISTD(LL_CNTL,'FORCESTEP',1,TCHK)
+      IF(.NOT.TCHK)CALL LINKEDLIST$SET(LL_CNTL,'FORCESTEP',0,'EVERY')
+      CALL LINKEDLIST$GET(LL_CNTL,'FORCESTEP',1,FORCESTEP)
+      IF(FORCESTEP.NE.'EVERY'.AND.FORCESTEP.NE.'FINAL') THEN
+        CALL ERROR$MSG('ILLEGAL VALUE FOR FORCESTEP')
+        CALL ERROR$CHVAL('FORCESTEP',FORCESTEP)
+        CALL ERROR$MSG('ALLOWED VALUES ARE "EVERY" AND "FINAL"')
+        CALL ERROR$STOP('READIN IN !CONTROL!GENERIC:FORCESTEP')
+      END IF
+      CALL WAVES$SETL4('FORCEFINAL',FORCESTEP.EQ.'FINAL')
       CALL LINKEDLIST$EXISTD(LL_CNTL,'STRESS',1,TCHK)
       IF(.NOT.TCHK)CALL LINKEDLIST$SET(LL_CNTL,'STRESS',0,.FALSE.)
       CALL LINKEDLIST$GET(LL_CNTL,'STRESS',1,TCHK1)
@@ -2007,25 +2088,29 @@ CALL TRACE$PASS('DONE')
       IF(.NOT.TFOR) FRICTION=0.D0
       CALL ATOMS$SETR8('FRICTION',FRICTION)
 !
-!     == OPTIMIZER: 'MD' (DAMPED NEWTON DYNAMICS, DEFAULT) OR 'LBFGS' ==========
-!     == 'LBFGS' MOVES THE ATOMS (AND A MOVING CELL, !CELL) ONLY ONCE THE SCF ==
-!     == HAS CONVERGED AT THE CURRENT GEOMETRY; SEE RELAX$STEP.               ==
+!     == OPTIMIZER: 'MD' (DAMPED NEWTON DYNAMICS, DEFAULT), 'LBFGS' OR        ==
+!     == 'SOCKET'. 'LBFGS' MOVES THE ATOMS (AND A MOVING CELL, !CELL) ONLY    ==
+!     == ONCE THE SCF HAS CONVERGED AT THE CURRENT GEOMETRY; SEE RELAX$STEP.  ==
+!     == 'SOCKET' TAKES THE NEXT GEOMETRY FROM A SERVER (I-PI PROTOCOL, ASE): ==
+!     ==   UNIX='NAME' (SOCKET /TMP/IPI_NAME) OR HOST='127.0.0.1' PORT=31415,  ==
+!     ==   TIMEOUT[S]=600 TO WAIT FOR THE SERVER, NSCFMAX AS FOR 'LBFGS'.     ==
       CALL LINKEDLIST$EXISTD(LL_CNTL,'OPTIMIZER',1,TCHK)
       IF(.NOT.TCHK)CALL LINKEDLIST$SET(LL_CNTL,'OPTIMIZER',0,'MD')
       CALL LINKEDLIST$GET(LL_CNTL,'OPTIMIZER',1,CH32VAL)
-      IF(TRIM(CH32VAL).NE.'MD'.AND.TRIM(CH32VAL).NE.'LBFGS') THEN
-        CALL ERROR$MSG('!CONTROL!RDYN:OPTIMIZER MUST BE ''MD'' OR ''LBFGS''')
+      IF(TRIM(CH32VAL).NE.'MD'.AND.TRIM(CH32VAL).NE.'LBFGS' &
+     &   .AND.TRIM(CH32VAL).NE.'SOCKET') THEN
+        CALL ERROR$MSG('!CONTROL!RDYN:OPTIMIZER MUST BE ''MD'', ''LBFGS'' OR ''SOCKET''')
         CALL ERROR$CHVAL('OPTIMIZER',CH32VAL)
         CALL ERROR$STOP('READIN_RDYN')
       END IF
-      IF(TFOR.AND.TRIM(CH32VAL).EQ.'LBFGS') THEN
+      IF(TFOR.AND.(TRIM(CH32VAL).EQ.'LBFGS'.OR.TRIM(CH32VAL).EQ.'SOCKET')) THEN
 !       __ NO TIME AXIS: REFUSE THE MD-ONLY OPTIONS. TEST THE BLOCKS HERE,____
 !       __ BEFORE READIN_THERMOSTAT ETC. CREATE THEM BY SELECTING THEM._______
         CALL LINKEDLIST$EXISTL(LL_CNTL,'THERMOSTAT',1,TCHK1)
         CALL LINKEDLIST$EXISTL(LL_CNTL,'AUTO',1,TCHK2)
         CALL LINKEDLIST$EXISTL(LL_CNTL,'WARMUP',1,TCHK)
         IF(TCHK1.OR.TCHK2.OR.TCHK.OR.TRANP) THEN
-          CALL ERROR$MSG('!CONTROL!RDYN OPTIMIZER=''LBFGS'' CANNOT BE COMBINED')
+          CALL ERROR$MSG('!CONTROL!RDYN OPTIMIZER=''LBFGS'' OR ''SOCKET'' CANNOT BE COMBINED')
           CALL ERROR$MSG('WITH !AUTO, !THERMOSTAT, !WARMUP OR RANDOM[K]')
           CALL ERROR$MSG('(THESE CONTROL MOLECULAR DYNAMICS; USE OPTIMIZER=''MD'')')
           CALL ERROR$L4VAL('!AUTO',TCHK2)
@@ -2035,6 +2120,33 @@ CALL TRACE$PASS('DONE')
           CALL ERROR$STOP('READIN_RDYN')
         END IF
         CALL RELAX$SETL4('ATOMS',.TRUE.)
+        IF(TRIM(CH32VAL).EQ.'SOCKET') THEN
+          CALL RELAX$SETL4('SOCKET',.TRUE.)
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'UNIX',1,TCHK)
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'HOST',1,TCHK1)
+          IF(TCHK.AND.TCHK1) THEN
+            CALL ERROR$MSG('!CONTROL!RDYN: GIVE EITHER UNIX OR HOST (AND PORT), NOT BOTH')
+            CALL ERROR$STOP('READIN_RDYN')
+          END IF
+          IF(TCHK) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'UNIX',1,CH32VAL)
+            CALL IPI$SETCH('UNIX',TRIM(CH32VAL))
+          END IF
+          IF(TCHK1) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'HOST',1,CH32VAL)
+            CALL IPI$SETCH('HOST',TRIM(CH32VAL))
+          END IF
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'PORT',1,TCHK)
+          IF(TCHK) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'PORT',1,ISVAR)
+            CALL IPI$SETI4('PORT',ISVAR)
+          END IF
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'TIMEOUT[S]',1,TCHK)
+          IF(TCHK) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'TIMEOUT[S]',1,SVAR)
+            CALL IPI$SETR8('TIMEOUT',SVAR)
+          END IF
+        END IF
         CALL CONSTANTS('EV',EV)
         CALL CONSTANTS('ANGSTROM',ANGSTROM)
 !       __ CONVERGENCE: LARGEST FORCE ON AN ATOM______________________________
@@ -7885,28 +7997,29 @@ NBONDM=NBONDM+NCONECT
 !     ** BREAKING RENAME OF THE ORIGINAL 2026-09-03 MVP's FLAT /ENERGY,       **
 !     ** /FORCES GROUPS INTO A /RESULTS NAMESPACE, DONE TOGETHER WITH THE     **
 !     ** PYTHON API'S Result.from_file SO THEY DON'T DRIFT APART):            **
+!     ** SCHEMA VERSION 2 (2026-12-11): ROOT ATTRIBUTES schema,              **
+!     ** schema_version AND atom_order='input'. EVERY ATOM-RESOLVED ARRAY IS  **
+!     ** IN THE ORDER OF THE STRUCTURE INPUT, NOT THE INTERNAL SPECIES-SORTED **
+!     ** ORDER. /structure ALSO HOLDS atomic_numbers, atom_ids AND THE 0-BASED**
+!     ** MAPS input_to_internal, internal_to_input. /results ADDS stress (IF  **
+!     ** COMPUTED), sphere_charges, magnetic_moments (SPIN-POLARIZED) AND    **
+!     ** converged/stop_reason (THE FILE IS REWRITTEN AT EVERY PRINT STEP).  **
+!     ** FILES WITHOUT schema_version (VERSION 1) ARE IN INTERNAL ORDER.      **
 !     **   /structure          lattice_vectors, positions, species           **
-!     **   /results/energy     total energy (Hartree)                        **
-!     **   /results/forces     (Hartree/bohr; column i = atom i)             **
-!     **   /results/eigenvalues, /occupations  (NB,NKPT,NSPIN), (Hartree)/(#) **
+!     **   /results/energy     total energy (eV)                             **
+!     **   /results/forces     (eV/Angstrom; column i = atom i)              **
+!     **   /results/eigenvalues, /occupations  (NB,NKPT,NSPIN), (eV)/(#)      **
 !     **   /results/kpoints, /kpoint_weights   (fractional; #)               **
-!     **   /results/homo, /lumo, /is_metal     (Hartree; Hartree; 0/1)       **
+!     **   /results/homo, /lumo, /is_metal     (eV; eV; 0/1)                 **
 !     **   /provenance         version/revision/backend strings              **
 !     ** EIGENVALUES/OCCUPATIONS/HOMO/LUMO ARE OMITTED (WITH A PRINTED        **
 !     ** NOTE, NOT A SILENT GAP) WHENEVER DYNOCC$GETL4('DYN',...)=.TRUE.,     **
 !     ** MATCHING WAVES$REPORTEIG's OWN SCOPE LIMIT (SRC/VESPAW_WAVES2.F90)   **
 !     ** -- THEY ARE ONLY MEANINGFUL FOR FIXED-OCCUPATION RUNS.               **
-!     ** DELIBERATELY NOT INCLUDED YET, PER THE DEV NOTES'S "KNOWN        **
-!     ** GAPS" RULE (DON'T INVENT PLACEHOLDER VALUES): stress tensor (the     **
-!     ** only CELL$ 'STRESS' found is an *input* setter for external          **
-!     ** pressure, not a computed output -- no confirmed query path yet),     **
-!     ** real-space density, per-atom magnetic moments (TOTALSPIN_MODULE's    **
-!     ** TOTSPIN in vespaw_waves2.f90 is total-only and has no external       **
-!     ** getter yet), and SCF iteration history (would need new              **
-!     ** accumulator instrumentation in the SCF loop, not done here).         **
+!     ** NOT INCLUDED YET: REAL-SPACE DENSITY AND SCF ITERATION HISTORY.      **
 !     **                                                                      **
-!     ** ALL LENGTHS ARE IN BOHR, ENERGY IN HARTREE (VESPAW'S OWN INTERNAL    **
-!     ** ATOMIC UNITS -- SEE THE UNITS ATTRIBUTE WRITTEN ON EACH DATASET).    **
+!     ** LENGTHS IN ANGSTROM, ENERGIES IN EV (SEE THE UNITS ATTRIBUTE WRITTEN **
+!     ** ON EACH DATASET).                                                    **
 !     **                                                                      **
 !     ** ON A BUILD WITHOUT CPPVAR_HDF5 (NO HDF5 TOOLCHAIN ON THIS MACHINE)   **
 !     ** THIS WARNS ONCE AND RETURNS INSTEAD OF ERRORING, SO THE SAME .CNTL   **
@@ -7954,6 +8067,17 @@ NBONDM=NBONDM+NCONECT
       REAL(8)                   :: EHOMO,ELUMO
       LOGICAL(4)                :: TMETAL
       INTEGER(4)                :: NTASKS,THISTASK
+      INTEGER(4)   ,ALLOCATABLE :: IDX(:)     ! INPUT POSITION OF INTERNAL ATOM
+      INTEGER(4)   ,ALLOCATABLE :: IN2INT(:),INT2IN(:),IZ(:),IDS(:)
+      REAL(8)      ,ALLOCATABLE :: CM(:,:)    ! (CHARGE,MX,MY,MZ) PER ATOM
+      REAL(8)      ,ALLOCATABLE :: WORK(:,:)
+      CHARACTER(32),ALLOCATABLE :: CWORK(:)
+      REAL(8)                   :: STRESS(3,3),CELLVOL,ZAT
+      LOGICAL(4)                :: TSTRESS
+      INTEGER(4)                :: NDIMD
+      INTEGER(4)   ,PARAMETER   :: SCHEMAVERSION=2
+      CHARACTER(128)            :: STOPREASON
+      INTEGER(4)                :: ICONV
 #ENDIF
 !     **************************************************************************
       IF(.NOT.TON) RETURN
@@ -7998,14 +8122,61 @@ NBONDM=NBONDM+NCONECT
       ALLOCATE(POS(3,NAT))
       ALLOCATE(FORCE(3,NAT))
       ALLOCATE(NAMES(NAT))
+      ALLOCATE(IDX(NAT),IN2INT(NAT),INT2IN(NAT),IZ(NAT),IDS(NAT))
+      ALLOCATE(CM(4,NAT),WORK(4,NAT),CWORK(NAT))
       CALL ATOMLIST$GETR8A('R(0)',0,3*NAT,POS)
       CALL ATOMLIST$GETR8A('FORCE',0,3*NAT,FORCE)
+      CALL ATOMLIST$GETR8A('CHARGEANDMOMENTS',0,4*NAT,CM)
       DO IAT=1,NAT
         CALL ATOMLIST$GETCH('NAME',IAT,NAMES(IAT))
+        CALL ATOMLIST$GETR8('Z',IAT,ZAT)
+        IZ(IAT)=NINT(ZAT)
       ENDDO
+      CALL WAVES$GETI4('NDIMD',NDIMD)
       CALL CELL$GETR8A('T(0)',9,RBAS)
       RBAST=TRANSPOSE(RBAS)    ! RBAS(:,J) IS LATTICE VECTOR J; STORE ROW-MAJOR
       CALL ENERGYLIST$RETURN('TOTAL ENERGY',ETOT)
+      CALL FORCESTRESS$GETSTRESS(TSTRESS,STRESS)
+!     == THE FILE IS REWRITTEN AT EVERY PRINT STEP: CONVERGED=1 ONLY FOR THE ==
+!     == FINAL STATE OF A RUN THAT STOPPED BECAUSE IT CONVERGED.             ==
+      CALL STOPIT$GETCH('REASON',STOPREASON)
+      ICONV=0
+      IF(STOPREASON(1:9).EQ.'CONVERGED') ICONV=1
+      IF(STOPREASON.EQ.' ') STOPREASON='NONE (RUNNING, OR NSTEP REACHED)'
+      CELLVOL=RBAS(1,1)*(RBAS(2,2)*RBAS(3,3)-RBAS(3,2)*RBAS(2,3)) &
+     &       -RBAS(1,2)*(RBAS(2,1)*RBAS(3,3)-RBAS(3,1)*RBAS(2,3)) &
+     &       +RBAS(1,3)*(RBAS(2,1)*RBAS(3,2)-RBAS(3,1)*RBAS(2,2))
+      CELLVOL=ABS(CELLVOL)
+!
+!     == PUBLIC ATOM ORDER IS THE ORDER OF THE STRUCTURE INPUT. INTERNALLY   ==
+!     == ATOMS ARE SORTED BY SPECIES (ATOMLIST$ORDER). ALL ATOM-RESOLVED     ==
+!     == ARRAYS ARE PERMUTED HERE, THE MAPS ARE WRITTEN 0-BASED.            ==
+      CALL ATOMLIST$GETI4A('INPUTINDEX',0,NAT,IDX)
+      DO IAT=1,NAT
+        INT2IN(IAT)=IDX(IAT)-1
+        IN2INT(IDX(IAT))=IAT-1
+        IDS(IAT)=IAT-1
+      ENDDO
+      WORK(1:3,:)=POS
+      DO IAT=1,NAT
+        POS(:,IDX(IAT))=WORK(1:3,IAT)
+      ENDDO
+      WORK(1:3,:)=FORCE
+      DO IAT=1,NAT
+        FORCE(:,IDX(IAT))=WORK(1:3,IAT)
+      ENDDO
+      WORK=CM
+      DO IAT=1,NAT
+        CM(:,IDX(IAT))=WORK(:,IAT)
+      ENDDO
+      CWORK=NAMES
+      DO IAT=1,NAT
+        NAMES(IDX(IAT))=CWORK(IAT)
+      ENDDO
+      WORK(1,:)=REAL(IZ,KIND=8)
+      DO IAT=1,NAT
+        IZ(IDX(IAT))=NINT(WORK(1,IAT))
+      ENDDO
 !     == USER-FACING UNITS (SINCE 2026-10-02): EV, ANGSTROM, EV/ANGSTROM =====
       CALL CONSTANTS('EV',EVU)
       CALL CONSTANTS('ANGSTROM',ANGU)
@@ -8013,6 +8184,8 @@ NBONDM=NBONDM+NCONECT
       POS=POS/ANGU
       RBAST=RBAST/ANGU
       FORCE=FORCE/(EVU/ANGU)
+!     == STRESS (1/V)DE/DEPS IN EV/ANGSTROM^3, AS IN ASE. STRESS IS -DE/DEPS ==
+      STRESS=-0.5D0*(STRESS+TRANSPOSE(STRESS))/CELLVOL*ANGU**3/EVU
       IF(.NOT.TDYNOCC) THEN
         EIG=EIG/EVU
         EHOMO=EHOMO/EVU
@@ -8026,6 +8199,10 @@ NBONDM=NBONDM+NCONECT
 !     == OPEN FILE =============================================================
       CALL H5OPEN_F(HDFERR)
       CALL H5FCREATE_F(TRIM(FILE),H5F_ACC_TRUNC_F,FILE_ID,HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(FILE_ID,'/','schema','vespaw-results',HDFERR)
+      CALL H5LTSET_ATTRIBUTE_INT_F(FILE_ID,'/','schema_version' &
+     &                            ,(/SCHEMAVERSION/),INT(1,SIZE_T),HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(FILE_ID,'/','atom_order','input',HDFERR)
 !
 !     == /STRUCTURE ============================================================
       CALL H5GCREATE_F(FILE_ID,'/structure',GID,HDFERR)
@@ -8040,7 +8217,19 @@ NBONDM=NBONDM+NCONECT
      &                                 '(relaxed) position if !RDYN ran',HDFERR)
       CALL H5LTMAKE_DATASET_STRING_F(GID,'species',TRIM(SPECIESJOINED),HDFERR)
       CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'species','format', &
-     &                     'comma-separated ATOM NAME per atom, in atom order',HDFERR)
+     &                     'comma-separated ATOM NAME per atom, in input order',HDFERR)
+      DIMS1=(/NAT/)
+      CALL H5LTMAKE_DATASET_INT_F(GID,'atomic_numbers',1,DIMS1,IZ,HDFERR)
+      CALL H5LTMAKE_DATASET_INT_F(GID,'atom_ids',1,DIMS1,IDS,HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'atom_ids','format', &
+     &      '0-based position of the atom in the structure input',HDFERR)
+      CALL H5LTMAKE_DATASET_INT_F(GID,'input_to_internal',1,DIMS1,IN2INT,HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'input_to_internal','format', &
+     &      '0-based: input atom i is atom input_to_internal[i] of the '// &
+     &      'species-sorted internal order',HDFERR)
+      CALL H5LTMAKE_DATASET_INT_F(GID,'internal_to_input',1,DIMS1,INT2IN,HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'internal_to_input','format', &
+     &      '0-based: internal atom j is input atom internal_to_input[j]',HDFERR)
       CALL H5GCLOSE_F(GID,HDFERR)
 !
 !     == /RESULTS ==============================================================
@@ -8048,10 +8237,37 @@ NBONDM=NBONDM+NCONECT
       DIMS1=(/1/)
       CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'energy',1,DIMS1,(/ETOT/),HDFERR)
       CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'energy','units','eV',HDFERR)
+      CALL H5LTMAKE_DATASET_INT_F(GID,'converged',1,DIMS1,(/ICONV/),HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'converged','format', &
+     &     '1: final state of a run that stopped because it converged; '// &
+     &     '0: a checkpoint of a running run, or NSTEP reached',HDFERR)
+      CALL H5LTMAKE_DATASET_STRING_F(GID,'stop_reason',TRIM(STOPREASON),HDFERR)
       DIMS2=(/3,NAT/)
       CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'forces',2,DIMS2,FORCE,HDFERR)
       CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'forces','units', &
      &                                 'eV/Angstrom; column i = atom i',HDFERR)
+      IF(TSTRESS) THEN
+        DIMS2=(/3,3/)
+        CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'stress',2,DIMS2,STRESS,HDFERR)
+        CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'stress','units', &
+     &       'eV/Angstrom^3; (1/V) dE/d(strain), positive = tensile (ASE)',HDFERR)
+      END IF
+      DIMS1=(/NAT/)
+      CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'sphere_charges',1,DIMS1,CM(1,:),HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'sphere_charges','units', &
+     &     'electrons; valence electrons inside the atomic (ASA) sphere, '// &
+     &     'from the one-center partial-wave expansion',HDFERR)
+      IF(NDIMD.EQ.2) THEN
+        CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'magnetic_moments',1,DIMS1,CM(4,:),HDFERR)
+        CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'magnetic_moments','units', &
+     &       'Bohr magneton; spin moment inside the atomic (ASA) sphere',HDFERR)
+      ELSE IF(NDIMD.EQ.4) THEN
+        DIMS2=(/3,NAT/)
+        CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'magnetic_moments',2,DIMS2,CM(2:4,:),HDFERR)
+        CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'magnetic_moments','units', &
+     &       'Bohr magneton; spin moment vector inside the atomic (ASA) '// &
+     &       'sphere; column i = atom i',HDFERR)
+      END IF
       IF(.NOT.TDYNOCC) THEN
         DIMS3=(/NB,NKPT,NSPIN/)
         CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'eigenvalues',3,DIMS3,EIG,HDFERR)
@@ -8108,6 +8324,7 @@ NBONDM=NBONDM+NCONECT
       DEALLOCATE(POS)
       DEALLOCATE(FORCE)
       DEALLOCATE(NAMES)
+      DEALLOCATE(IDX,IN2INT,INT2IN,IZ,IDS,CM,WORK,CWORK)
       IF(.NOT.TDYNOCC) THEN
         DEALLOCATE(EIG)
         DEALLOCATE(OCC)

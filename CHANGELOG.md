@@ -1,5 +1,69 @@
 # Changelog
 
+## Unreleased
+
+- ASE calculator and i-PI socket driver: `!RDYN OPTIMIZER='SOCKET'` and
+  `vespaw.calculator.Vespaw`. One VESPAW run serves every geometry that
+  ASE (BFGS, FIRE, NEB, MD, phonopy) or i-PI sends and continues the SCF
+  from the previous wave functions. Energy, forces, stress and magnetic
+  moments are returned in input atom order.
+- `results.h5` schema 2: every atom-resolved dataset (positions, forces,
+  atomic numbers, sphere charges, magnetic moments) is in input order,
+  with the maps to the internal species-sorted order. The file also holds
+  the stress in eV/Å³, a `schema_version` attribute and a `converged` flag
+  with the stop reason, so that a checkpoint written during the SCF is
+  not mistaken for a converged result. New regression case `h5_order`.
+- Phonons through phonopy and phono3py (`vespaw.phonons`): `run_phonopy`
+  and `run_phono3py` compute all displaced supercells in one socket run.
+  For Si the Γ optical frequency is 15.423 THz against 15.424 THz from a
+  direct frozen phonon.
+- Machine-learning training data (`vespaw export-ml`, `vespaw.mlexport`):
+  extended XYZ and DeePMD output with energy, forces, virial and
+  magnetic moments. Each frame carries a hash of the level of theory.
+  Mixed levels of theory are refused and unconverged frames dropped.
+- DFT-D3 (zero and Becke–Johnson damping) and DFT-D4 dispersion, block
+  `!CONTROL!DFT!DISPERSION`, with VASP 6.4 conventions. Energies, forces
+  and stress, D3 equal to VASP Edisp, D4 equal to the dftd4 library.
+  `install.sh --with-dftd4` builds the library. New regression case
+  `si_d3`.
+- GPU build (nvfortran, OpenACC, cuFFT, cuBLAS, cuSOLVER): device
+  eigensolvers, density, forces and plane-wave Fock exchange, k-point
+  groups with one MPI rank per GPU. The CPU build is unchanged. New
+  keyword `!CONTROL!GENERIC FORCESTEP='EVERY'|'FINAL'`.
+- PAW setups: semicore v2 setups for most transition metals and
+  p elements, two f projectors for the lanthanides and actinides,
+  semicore Li, Be, Mg, Al, K, Rb, Sr and Fr, and the new opt-in
+  `!AUGMENT MATCHAE=T`. The recommended set is listed in
+  `potentials/RECOMMENDED.txt`. A runtime check stops on ghost states.
+- VARIATIONAL mixer: the fallback step uses the unpreconditioned residual.
+  The old step could stop Au, Cs and Ba a few meV above the minimum.
+
+- Γ-point half-sphere storage (`!CONTROL!DFT GAMMASUPER=T`) is now
+  correct: energies, forces, stress, spin polarization, the onsite
+  hybrids, all eigensolvers, friction dynamics and MPI reproduce the
+  standard storage. Fixed: the scalar products kept a spurious imaginary
+  part and an imaginary G=0 coefficient, the subspace rotations were
+  complex, the projector force and stress lacked the half-sphere weight,
+  the onsite-hybrid code assumed packed band pairs, and the
+  half-sphere collect/distribute used the full-sphere task map. Restart
+  files are exchangeable between `GAMMASUPER=T` and `F`. Si₆₄ at Γ runs
+  1.7 times faster. Not yet with plane-wave hybrids.
+- Manual: corrected the `TYPE` description, which still said that
+  plane-wave hybrids are not available.
+- New regression cases `si8_gammasuper` and `mgo_gammasuper`.
+- Pre-flight input check: `vespaw check FILE.cntl`, also run before every
+  `.cntl` run. It reports leftover placeholders, unbalanced blocks,
+  unknown keywords and blocks (with a suggestion), and refused or
+  ineffective option combinations, each with a code, the line and a fix.
+  Errors stop the run before the setups are built (`VESPAW_NOCHECK=1`
+  skips the check).
+- Error catalog: a stop the code recognizes prints a code (for example
+  `INP-101`) and what to do, and exits with a status per category
+  (2 input or restart file, 3 PAW setup, 4 convergence, 5 resources).
+  An unrecognized stop writes `ROOT.crash` with the version, compiler,
+  messages and call trace for a bug report. Under MPI the exit status
+  reaches `mpirun`. All codes are in `docs/ERRORS.md`.
+
 ## 1.0.4 — 2026-11-27
 
 - Plane-wave hybrid functionals: nonlocal PAW Fock exchange for PBE0,

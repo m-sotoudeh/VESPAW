@@ -1,0 +1,196 @@
+{
+  "description": "Si diamond with SI2 displaced by 0.05 AA along x (PBE, 4x4x4 k, 25 Ry) with the DFT-D3 and DFT-D4 dispersion corrections: total forces and stress including the correction against central finite differences of the total energy for D3(BJ), D3(zero) and D4, and the dispersion energy as the difference to a run without it. The D4 runs need a build with the dftd4 library and are skipped otherwise.",
+  "inputs": [
+    "si.cntl",
+    "si.strc"
+  ],
+  "timeout": 900,
+  "defaults": {
+    "@NSTEP@": "300",
+    "@PSIDYN@": "OPTIMIZER='DAV' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12",
+    "@LUNIT@": "1.0",
+    "@X2@": "1.4075000000",
+    "@DISP@": "!DISPERSION METHOD='D3BJ' !END"
+  },
+  "runs": {
+    "bj": {
+      "subs": {}
+    },
+    "bj_xp": {
+      "subs": {
+        "@X2@": "1.4175000000"
+      }
+    },
+    "bj_xm": {
+      "subs": {
+        "@X2@": "1.3975000000"
+      }
+    },
+    "bj_sp": {
+      "subs": {
+        "@LUNIT@": "1.005"
+      }
+    },
+    "bj_sm": {
+      "subs": {
+        "@LUNIT@": "0.995"
+      }
+    },
+    "zero": {
+      "subs": {
+        "@DISP@": "!DISPERSION METHOD='D3ZERO' !END"
+      }
+    },
+    "zero_xp": {
+      "subs": {
+        "@DISP@": "!DISPERSION METHOD='D3ZERO' !END",
+        "@X2@": "1.4175000000"
+      }
+    },
+    "zero_xm": {
+      "subs": {
+        "@DISP@": "!DISPERSION METHOD='D3ZERO' !END",
+        "@X2@": "1.3975000000"
+      }
+    },
+    "zero_sp": {
+      "subs": {
+        "@DISP@": "!DISPERSION METHOD='D3ZERO' !END",
+        "@LUNIT@": "1.005"
+      }
+    },
+    "zero_sm": {
+      "subs": {
+        "@DISP@": "!DISPERSION METHOD='D3ZERO' !END",
+        "@LUNIT@": "0.995"
+      }
+    },
+    "nod3": {
+      "subs": {
+        "@DISP@": ""
+      }
+    },
+    "d4": {
+      "subs": {
+        "@DISP@": "!DISPERSION METHOD='D4' !END"
+      },
+      "requires": "dftd4"
+    },
+    "d4_xp": {
+      "subs": {
+        "@DISP@": "!DISPERSION METHOD='D4' !END",
+        "@X2@": "1.4175000000"
+      },
+      "requires": "dftd4"
+    },
+    "d4_xm": {
+      "subs": {
+        "@DISP@": "!DISPERSION METHOD='D4' !END",
+        "@X2@": "1.3975000000"
+      },
+      "requires": "dftd4"
+    },
+    "d4_sp": {
+      "subs": {
+        "@DISP@": "!DISPERSION METHOD='D4' !END",
+        "@LUNIT@": "1.005"
+      },
+      "requires": "dftd4"
+    },
+    "d4_sm": {
+      "subs": {
+        "@DISP@": "!DISPERSION METHOD='D4' !END",
+        "@LUNIT@": "0.995"
+      },
+      "requires": "dftd4"
+    }
+  },
+  "checks": [
+    {
+      "run": "bj",
+      "quantity": "energy",
+      "value": -7.9895251335,
+      "tol": 2e-08,
+      "reference": "2026-12-11, first D3 implementation; D3 energy = E(run)-E(nod3) equals the printed DISPERSION ENERGY; D3 part checked against VASP 6.4.2 IVDW=11/12 on a Ca-Mn-O cell (same Edisp with VASP's unit constants)"
+    },
+    {
+      "run": "zero",
+      "quantity": "energy",
+      "value": -7.977277616,
+      "tol": 2e-08,
+      "reference": "2026-12-11, first D3 implementation; D3 energy = E(run)-E(nod3) equals the printed DISPERSION ENERGY; D3 part checked against VASP 6.4.2 IVDW=11/12 on a Ca-Mn-O cell (same Edisp with VASP's unit constants)"
+    },
+    {
+      "run": "nod3",
+      "quantity": "energy",
+      "value": -7.9664204797,
+      "tol": 2e-08,
+      "reference": "2026-12-11, first D3 implementation; D3 energy = E(run)-E(nod3) equals the printed DISPERSION ENERGY; D3 part checked against VASP 6.4.2 IVDW=11/12 on a Ca-Mn-O cell (same Edisp with VASP's unit constants)"
+    },
+    {
+      "run": "d4",
+      "quantity": "energy",
+      "value": -7.9908136809,
+      "tol": 2e-08,
+      "reference": "2026-12-11, D4 through dftd4 4.3.1; D4 energy -0.66377282 eV equals the dftd4 Python package for this geometry and E(d4)-E(nod3)"
+    }
+  ],
+  "fd": [
+    {
+      "quantity": "force:SI2:x",
+      "run": "bj",
+      "plus": "bj_xp",
+      "minus": "bj_xm",
+      "step": 0.0188972612,
+      "factor": -1.0,
+      "tol": 5e-06
+    },
+    {
+      "quantity": "dedeps_trace",
+      "run": "bj",
+      "plus": "bj_sp",
+      "minus": "bj_sm",
+      "step": 0.005,
+      "factor": 1.0,
+      "tol": 0.003
+    },
+    {
+      "quantity": "force:SI2:x",
+      "run": "zero",
+      "plus": "zero_xp",
+      "minus": "zero_xm",
+      "step": 0.0188972612,
+      "factor": -1.0,
+      "tol": 5e-06
+    },
+    {
+      "quantity": "dedeps_trace",
+      "run": "zero",
+      "plus": "zero_sp",
+      "minus": "zero_sm",
+      "step": 0.005,
+      "factor": 1.0,
+      "tol": 0.003
+    },
+    {
+      "quantity": "force:SI2:x",
+      "run": "d4",
+      "plus": "d4_xp",
+      "minus": "d4_xm",
+      "step": 0.0188972612,
+      "factor": -1.0,
+      "tol": 5e-06
+    },
+    {
+      "quantity": "dedeps_trace",
+      "run": "d4",
+      "plus": "d4_sp",
+      "minus": "d4_sm",
+      "step": 0.005,
+      "factor": 1.0,
+      "tol": 0.003
+    }
+  ],
+  "agree": [],
+  "known_issues": {}
+}

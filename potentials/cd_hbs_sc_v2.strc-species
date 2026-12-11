@@ -1,0 +1,16 @@
+# CD -- PAW setup (HBS), 2026-12-03
+# ZV=20, 4s4p4d in the valence, all matching radii 0.5 RCOV.
+# ACWF test (PBE, 80 Ry, fcc/bcc volume error vs all-electron):
+#   cd_ndlss_v0 (ZV 12) not tested   ->   cd_hbs_sc_v2 -0.4/+0.2 % (VASP Cd -0.1/+0.5 %)
+#   (regression_hard/setup_verification, fit_80ry.txt)
+#
+  !SPECIES NAME='CD' NPRO=2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='CD_HBS_SC' EL='CD' ZV=20. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

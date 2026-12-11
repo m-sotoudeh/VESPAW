@@ -2376,6 +2376,52 @@ RETURN
       END
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE ATOMLIB_PAWDERINV(N,B,BINV)
+!     **************************************************************************
+!     **  INVERSE OF B=1+(DH-E*DO)<PRO|V> FOR ATOMLIB_PAWDER.                 **
+!     **                                                                      **
+!     **  FAR BELOW THE LOWEST LEVEL (THE SCATTERING TEST GOES DOWN TO THE    **
+!     **  CORE LEVELS) THE OUTWARD SOLUTIONS V GROW TO ~1E17 AND ARE ALL      **
+!     **  PARALLEL, SO B IS RANK ONE IN FLOATING POINT AND LU CAN HIT AN      **
+!     **  EXACTLY ZERO PIVOT, DEPENDING ON THE BLAS (SEEN FOR NA 2S2P SEMI-   **
+!     **  CORE ON LINUX, NOT ON MACOS). THEN THE PSEUDO-INVERSE IS USED: THE  **
+!     **  RESULT IS ONLY A SCATTERING DIAGNOSTIC AT SUCH ENERGIES.            **
+!     **************************************************************************
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)  :: N
+      REAL(8)   ,INTENT(IN)  :: B(N,N)
+      REAL(8)   ,INTENT(OUT) :: BINV(N,N)
+      REAL(8)                :: A(N,N),U(N,N),VT(N,N),S(N)
+      REAL(8)                :: WORK(10*N+64)
+      INTEGER(4)             :: IPIV(N),INFO,I
+!     **************************************************************************
+      A=B
+      CALL DGETRF(N,N,A,N,IPIV,INFO)
+      IF(INFO.EQ.0) THEN
+        CALL DGETRI(N,A,N,IPIV,WORK,SIZE(WORK),INFO)
+        IF(INFO.EQ.0.AND.ALL(A.EQ.A)) THEN
+          BINV=A
+          RETURN
+        END IF
+      END IF
+!     == SINGULAR (OR NOT A NUMBER): PSEUDO-INVERSE FROM THE SVD ===============
+      A=B
+      CALL DGESVD('A','A',N,N,A,N,S,U,N,VT,N,WORK,SIZE(WORK),INFO)
+      IF(INFO.NE.0) THEN
+        CALL ERROR$MSG('SVD FAILED')
+        CALL ERROR$I4VAL('INFO',INFO)
+        CALL ERROR$STOP('ATOMLIB_PAWDERINV')
+      END IF
+      BINV=0.D0
+      DO I=1,N
+        IF(S(I).GT.1.D-14*S(1)) THEN
+          BINV=BINV+MATMUL(RESHAPE(VT(I,:),(/N,1/)),RESHAPE(U(:,I),(/1,N/)))/S(I)
+        END IF
+      ENDDO
+      RETURN
+      END SUBROUTINE ATOMLIB_PAWDERINV
+!
+!     ..........................................................................
       SUBROUTINE ATOMLIB_PAWDER(GID,NR,L,E,PSPOT,NPRO,PRO,DH,DO,G,PHI)
 !     **************************************************************************
 !     **                                                                      **
@@ -2477,7 +2523,7 @@ RETURN
       IF(NPRO.EQ.1) THEN 
         BMAT(1,1)=1.D0/BMAT(1,1)
       ELSE 
-        CALL LIB$INVERTR8(NPRO,BMAT,BMATINV)
+        CALL ATOMLIB_PAWDERINV(NPRO,BMAT,BMATINV)
         BMAT=BMATINV
       END IF
 !

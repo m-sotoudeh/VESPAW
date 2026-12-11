@@ -1,0 +1,14 @@
+# AU -- HBS v2: au_hbs_v1 (5d10 6s1, ZV=11) rebuilt with MATCHAE=T (PS partial waves matched
+#   to the all-electron waves, not the node-reduced ones), promoted 2026-12-04.
+# ACWF volume error fcc/bcc -0.34/-0.23 % (VASP Au -0.12/+0.01, NDLSS sc v1 +0.63/+0.78), B1 5.95 exact.
+# The default VARIATIONAL mixer converges since the 2026-12-04 mixer fix (benchmarked with PULAY).
+  !SPECIES NAME='AU' NPRO=2 2 2 1 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='AU_HBS_V2' EL='AU' ZV=11. TYPE='HBS' MATCHAE=T
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.75 0.75 0.75 0.75
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.67 !END
+      !CORE POW=3. RC/RCOV=0.67 !END
+    !END
+  !END

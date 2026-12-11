@@ -83,9 +83,18 @@
     # (independent of !NTBO below)
     #TSCANDELOC=F
 
-    # Grimme DFT-D3 dispersion correction (PBE-only, i.e. TYPE='PBE')
-    #!VDW
-    #  VDW-3BODY=F
+    # Dispersion correction (Grimme), same conventions as VASP
+    # IVDW=12 (D3BJ), IVDW=11 (D3ZERO) and IVDW=13 (D4, needs a build
+    # with the dftd4 library, see the manual). The parameters follow the
+    # functional: PBE, RPBE, REVPBE, PBESOL, SCAN and R2SCAN (with
+    # TSCANDELOC=T), PBE0 and HSE06 (!FOCK), and PBE0r/SCAN0r use their
+    # base functional. S6, S8, A1, A2 [bohr], SR6, SR8, S9 override them.
+    # RADIUS and CNRADIUS are the cutoffs in Angstrom (VASP VDW_RADIUS,
+    # VDW_CNRADIUS). No three-body term, as in VASP.
+    #!DISPERSION
+    #  METHOD='D3BJ'
+    #  FUNCTIONAL='AUTO'
+    #  RADIUS=50.2022 CNRADIUS=21.1671
     #!END
 
     # -----------------------------------------------------------------

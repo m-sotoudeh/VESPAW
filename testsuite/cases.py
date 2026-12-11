@@ -35,9 +35,19 @@ for runs with !CONTROL!GENERIC FORCES=T / STRESS=T, "force:<ATOM>:<x|y|z>"
 An "fd" entry compares an analytic quantity of run "run" with the central
 finite difference factor*(E[plus]-E[minus])/(2*step) of two other runs.
 
+An "h5" entry checks the atom order of a run's results.h5 (schema 2):
+positions against the run's .strc, forces against the named FORCE lines,
+atomic numbers per species, the sign of the spin moment per atom, the
+stress against the printed dE/depsilon, and that the index maps invert
+each other. An "h5_agree" entry compares forces and moments per atom name
+over runs that list the same atoms in different orders.
+
 A run with "optional": true (e.g. the long runs behind the tables of a
 paper) is skipped unless it is named explicitly ("case:run") or the
 environment variable VESPAW_REGRESSION_OPTIONAL=1 is set.
+
+A run with "requires": "dftd4" (DFT-D4 dispersion) is skipped when the
+binary was built without the dftd4 library (-DCPPVAR_DFTD4).
 
 Runs listed in "known_issues" are executed and reported, but their checks
 do not count towards the pass/fail result. All stages of one run share a
@@ -49,6 +59,7 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
 import time
 from pathlib import Path
 
@@ -61,6 +72,9 @@ _GAP_RE = re.compile(r"ABSOLUTE GAP\.*:\s*([+-]?\d+\.\d+)\s*EV")
 _FORCE_RE = re.compile(r"^FORCE (\S+)\s+(\S+)\s+(\S+)\s+(\S+)", re.M)
 _STRESS_RE = re.compile(r"^STRESS \s*\S+\s+\S+\s+\S+\s+(\S+)\s+(\S+)\s+(\S+)", re.M)
 _PRESSURE_RE = re.compile(r"^PRESSURE\[GPA\]\s+(\S+)", re.M)
+_VOLUME_RE = re.compile(r"VOLUME\[AA\^3\]\s+(\S+)")
+_ATOM_RE = re.compile(r"!ATOM\s+NAME=\s*'([^']+)'\s+R=\s*(\S+)\s+(\S+)\s+(\S+)")
+_LUNIT_RE = re.compile(r"LUNIT=\s*(\S+)")
 
 
 def _substitute(text, subs):
@@ -113,6 +127,9 @@ def _parse(work, stdout):
     pres = _PRESSURE_RE.findall(stdout)
     if pres:
         out["pressure_gpa"] = float(pres[-1])
+    vol = _VOLUME_RE.findall(stdout)
+    if vol:
+        out["volume_a3"] = float(vol[-1])
     # the detailed legacy protocol (with the ABSOLUTE GAP line) is the .log file
     prot = next((q for q in work.glob("*.log") if q.name != "run.log"), None)
     if prot is not None:
@@ -120,6 +137,113 @@ def _parse(work, stdout):
         if gaps:
             out["gap_ev"] = float(gaps[-1])
     return out
+
+
+def _str(v):
+    """HDF5 string attribute (bytes, str or 1-element array) as str."""
+    import numpy as np
+    v = np.asarray(v).ravel()[0] if np.ndim(v) else v
+    return v.decode() if isinstance(v, bytes) else str(v)
+
+
+def _read_h5(path):
+    import h5py
+    import numpy as np
+    with h5py.File(path, "r") as f:
+        d = {k: f.attrs[k] for k in f.attrs}
+        s = f["structure"]
+        r = f["results"]
+        names = s["species"][()]
+        d["names"] = (names.decode() if isinstance(names, bytes) else names).split(",")
+        d["positions"] = np.asarray(s["positions"][()])
+        for k in ("atomic_numbers", "atom_ids", "input_to_internal", "internal_to_input"):
+            d[k] = np.asarray(s[k][()]) if k in s else None
+        d["forces"] = np.asarray(r["forces"][()])
+        d["converged"] = int(r["converged"][0]) if "converged" in r else None
+        d["stress"] = np.asarray(r["stress"][()]) if "stress" in r else None
+        d["magnetic_moments"] = (np.asarray(r["magnetic_moments"][()])
+                                 if "magnetic_moments" in r else None)
+    return d
+
+
+def _check_h5(case_dir, chk, res):
+    """Returns a list of (ok, detail) for one "h5" entry."""
+    import numpy as np
+    work = case_dir / "work" / chk["run"]
+    out = []
+    try:
+        d = _read_h5(work / chk.get("file", "results.h5"))
+    except Exception as exc:  # missing file, missing dataset, no h5py
+        return [(False, f"cannot read {chk.get('file', 'results.h5')}: {exc}")]
+    out.append((int(d.get("schema_version", 1)) == 2
+                and _str(d.get("atom_order", "")) == "input",
+                f"schema_version {d.get('schema_version')} atom_order {d.get('atom_order')}"))
+    out.append((d["converged"] == 1, f"converged flag {d['converged']}"))
+    strc = (work / chk["strc"]).read_text()
+    lunit = float(_LUNIT_RE.search(strc).group(1))
+    atoms = _ATOM_RE.findall(strc)
+    names = [a[0] for a in atoms]
+    nat = len(names)
+    out.append((d["names"] == names, f"names {d['names']} vs input {names}"))
+    rin = np.array([[float(x) for x in a[1:]] for a in atoms]) * lunit * _BOHR_A
+    dr = np.abs(d["positions"].reshape(nat, 3) - rin).max()
+    out.append((dr <= chk.get("position_tol", 1e-9), f"positions vs input: max diff {dr:.3g} A"))
+    f = d["forces"].reshape(nat, 3)
+    df = max(abs(f[i, c] - res[f"force:{n}:{'xyz'[c]}"] * _HARTREE_EV / _BOHR_A)
+             for i, n in enumerate(names) for c in range(3))
+    out.append((df <= chk.get("force_tol", 1e-7), f"forces vs FORCE lines: max diff {df:.3g} eV/A"))
+    i2n, n2i = d["input_to_internal"], d["internal_to_input"]
+    ok = (sorted(i2n) == list(range(nat)) and all(n2i[i2n[i]] == i for i in range(nat))
+          and list(d["atom_ids"]) == list(range(nat)))
+    out.append((ok, f"input_to_internal {list(i2n)}, internal_to_input {list(n2i)}"))
+    zref = chk.get("atomic_numbers", {})
+    bad = [n for n, z in zip(names, d["atomic_numbers"])
+           if any(n.startswith(p) and z != v for p, v in zref.items())]
+    out.append((not bad, f"atomic_numbers {list(d['atomic_numbers'])}"))
+    if "moment_signs" in chk:
+        m = d["magnetic_moments"]
+        if m is None:
+            out.append((False, "no magnetic_moments"))
+        else:
+            ok = all(np.sign(m[names.index(n)]) == sgn and abs(m[names.index(n)]) >= chk.get("min_moment", 0.0)
+                     for n, sgn in chk["moment_signs"].items())
+            out.append((ok, "moments " + ", ".join(f"{n} {v:+.3f}" for n, v in zip(names, m))))
+    if d["stress"] is not None and "dedeps:11" in res and "volume_a3" in res:
+        ref = np.array([[res[f"dedeps:{i}{j}"] for j in (1, 2, 3)] for i in (1, 2, 3)]) * _HARTREE_EV
+        ref = 0.5 * (ref + ref.T) / res["volume_a3"]
+        ds = np.abs(d["stress"] - ref).max()
+        out.append((ds <= chk.get("stress_tol", 1e-8), f"stress vs printed dE/deps: max diff {ds:.3g} eV/A^3"))
+    return out
+
+
+def _check_h5_agree(case_dir, agr):
+    import numpy as np
+    data = {}
+    for r in agr["runs"]:
+        try:
+            data[r] = _read_h5(case_dir / "work" / r / agr.get("file", "results.h5"))
+        except Exception as exc:
+            return False, f"cannot read {r}: {exc}"
+    ref = data[agr["runs"][0]]
+    nat = len(ref["names"])
+    df = dm = 0.0
+    for r, d in data.items():
+        for i, n in enumerate(d["names"]):
+            j = ref["names"].index(n)
+            df = max(df, np.abs(d["forces"].reshape(nat, 3)[i] - ref["forces"].reshape(nat, 3)[j]).max())
+            if d["magnetic_moments"] is not None:
+                dm = max(dm, abs(d["magnetic_moments"][i] - ref["magnetic_moments"][j]))
+    ok = df <= agr.get("force_tol", 1e-4) and dm <= agr.get("moment_tol", 1e-4)
+    return ok, (f"per-name forces (max diff {df:.3g} eV/A) and moments (max diff {dm:.3g}) "
+                f"over {', '.join(agr['runs'])}")
+
+
+def _has_dftd4(binary):
+    """True if the VESPAW binary links the dftd4 library (METHOD='D4')."""
+    try:
+        return b"dftd4_get_dispersion" in Path(binary).read_bytes()
+    except OSError:
+        return False
 
 
 def run_case(case_dir, env, binary, only_runs=None, keep=False):
@@ -137,6 +261,9 @@ def run_case(case_dir, env, binary, only_runs=None, keep=False):
         if (run.get("optional") and not only_runs
                 and os.environ.get("VESPAW_REGRESSION_OPTIONAL") != "1"):
             print(f"  [SKIP] {run_name}: optional run (VESPAW_REGRESSION_OPTIONAL=1 to include)")
+            continue
+        if run.get("requires") == "dftd4" and not _has_dftd4(binary):
+            print(f"  [SKIP] {run_name}: needs a build with the dftd4 library")
             continue
         stages = run.get("stages", [run])
         work = case_dir / "work" / run_name
@@ -242,6 +369,25 @@ def run_case(case_dir, env, binary, only_runs=None, keep=False):
         print(f"  [{'PASS' if ok else 'FAIL'}] fd: {detail}")
         if not ok:
             ok_all = False
+
+    for chk in spec.get("h5", []):
+        res = results.get(chk["run"])
+        if res is None:
+            continue
+        if res["failed"]:
+            print(f"  [FAIL] h5 {chk['run']}: run failed")
+            ok_all = False
+            continue
+        for ok, detail in _check_h5(case_dir, chk, res):
+            print(f"  [{'PASS' if ok else 'FAIL'}] h5 {chk['run']}: {detail}")
+            ok_all = ok_all and ok
+
+    for agr in spec.get("h5_agree", []):
+        if not all(r in results and not results[r]["failed"] for r in agr["runs"]):
+            continue
+        ok, detail = _check_h5_agree(case_dir, agr)
+        print(f"  [{'PASS' if ok else 'FAIL'}] h5 agreement: {detail}")
+        ok_all = ok_all and ok
 
     for run_name, why in known.items():
         if run_name in results:

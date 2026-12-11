@@ -1734,6 +1734,32 @@ END MODULE PLANEWAVE_MODULE
       END
 !
 !     .................................................................
+      SUBROUTINE PLANEWAVE$GAMMAREAL(NGL,N,FOFG)
+!     ******************************************************************
+!     **  SUPER WAVE FUNCTION INTERFACE (TSUPER): REMOVES THE IMAGINARY**
+!     **  PART OF THE G=0 COEFFICIENT, WHICH IS NOT PART OF THE REAL   **
+!     **  FUNCTION. IT IS INVISIBLE TO PLANEWAVE$SCALARPRODUCT AND     **
+!     **  PLANEWAVE$SUPFFT, BUT IT IS AMPLIFIED BY NORMALIZATIONS IN   **
+!     **  THE ITERATIVE SOLVERS UNTIL ITS CANCELLATION IN THE G=0 TERM **
+!     **  OF THE SCALAR PRODUCT DESTROYS THE OVERLAP MATRICES.         **
+!     **  NO-OP IF TSUPER IS OFF OR G=0 IS NOT ON THIS TASK.           **
+!     ******************************************************************
+      USE PLANEWAVE_MODULE
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)    :: NGL
+      INTEGER(4),INTENT(IN)    :: N
+      COMPLEX(8),INTENT(INOUT) :: FOFG(NGL,N)
+      INTEGER(4)               :: I
+!     ******************************************************************
+      IF(.NOT.THIS%TSUPER) RETURN
+      IF(THIS%NGAMMA.EQ.0) RETURN
+      DO I=1,N
+        FOFG(THIS%NGAMMA,I)=CMPLX(REAL(FOFG(THIS%NGAMMA,I),KIND=8),0.D0,KIND=8)
+      ENDDO
+      RETURN
+      END
+!
+!     .................................................................
       SUBROUTINE PLANEWAVE$INVERTG(NGL,FOFG,FOFMG)
 !     ******************************************************************
 !     **  PLANEWAVE$INVERTG                                           **
@@ -1855,6 +1881,19 @@ END MODULE PLANEWAVE_MODULE
             IG2=THIS%MINUSG(IG1)
             IF(IG2.LT.IG1) CYCLE
             IGH=IGH+1
+            IF(IG2.EQ.IG1) THEN
+!             == G=0: THE REAL FUNCTION HAS THE COEFFICIENT RE(F(0)); AN ==
+!             == IMAGINARY PART IS NOT PART OF THE FUNCTION (SAME RULE AS ==
+!             == IN PLANEWAVE$SCALARPRODUCT). WITHOUT THIS, IM(F(0)) OF   ==
+!             == THE SECOND FUNCTION LEAKED INTO THE FIRST ONE.           ==
+              IF(IFFT+1.LE.NFFT) THEN
+                FOFG1(IG1)=CMPLX(REAL(FOFG(IGH,IFFT),KIND=8) &
+     &                          ,REAL(FOFG(IGH,IFFT+1),KIND=8),KIND=8)
+              ELSE
+                FOFG1(IG1)=CMPLX(REAL(FOFG(IGH,IFFT),KIND=8),0.D0,KIND=8)
+              END IF
+              CYCLE
+            END IF
             IF(IFFT+1.LE.NFFT) THEN
               FOFG1(IG1)=      FOFG(IGH,IFFT) +CI*      FOFG(IGH,IFFT+1)
               FOFG1(IG2)=CONJG(FOFG(IGH,IFFT))+CI*CONJG(FOFG(IGH,IFFT+1))
@@ -1941,6 +1980,108 @@ END MODULE PLANEWAVE_MODULE
       RETURN
       END      
 !
+!     ..................................................................
+      SUBROUTINE PLANEWAVE$GPUINVAVG(NGL,N,F)
+!     ******************************************************************
+!     **  GPU BUILD: F(G,J)=0.5*(F(G,J)+CONJG(F(-G,J))) FOR AN ARRAY  **
+!     **  F(NGL,N) ON THE DEVICE (SEE GPU$INVAVG), AS THE TINV BRANCH **
+!     **  OF WAVES_DEDPRO DOES WITH PLANEWAVE$INVERTG ON THE HOST.     **
+!     ******************************************************************
+      USE PLANEWAVE_MODULE
+      IMPLICIT NONE
+      INTEGER(4)  ,INTENT(IN)    :: NGL
+      INTEGER(4)  ,INTENT(IN)    :: N
+      COMPLEX(8)  ,INTENT(INOUT) :: F(NGL,N)
+      INTEGER(4)                 :: NTASKS,THISTASK
+!     ******************************************************************
+      CALL MPE$QUERY(THIS%CID,NTASKS,THISTASK)
+      IF(.NOT.THIS%TINV.OR.THIS%TSUPER.OR.NGL.NE.THIS%NGLARR(THISTASK)) THEN
+        CALL ERROR$MSG('NO TIME INVERSION, SUPER WAVE FUNCTIONS OR WRONG SIZE')
+        CALL ERROR$STOP('PLANEWAVE$GPUINVAVG')
+      END IF
+      CALL GPU$INVAVG(NGL,N,THIS%MINUSG,F)
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE PLANEWAVE$GPUSUPRHO(NGLH,NB,PSI,F,NRL,RHO,TDONE)
+!     ******************************************************************
+!     **  GPU BUILD: RHO(R)=SUM_B F(B) PSI_B(R)**2 FOR SUPER WAVE     **
+!     **  FUNCTIONS ON THE DEVICE (GPU$SUPRHO). TDONE=.FALSE. WHEN    **
+!     **  THE DEVICE IS NOT USED: THE CALLER THEN DOES IT ON THE HOST.**
+!     ******************************************************************
+      USE PLANEWAVE_MODULE
+      IMPLICIT NONE
+      INTEGER(4)  ,INTENT(IN)  :: NGLH
+      INTEGER(4)  ,INTENT(IN)  :: NB
+      COMPLEX(8)  ,INTENT(IN)  :: PSI(NGLH,NB)
+      REAL(8)     ,INTENT(IN)  :: F(NB)
+      INTEGER(4)  ,INTENT(IN)  :: NRL
+      REAL(8)     ,INTENT(OUT) :: RHO(NRL)
+      LOGICAL(4)  ,INTENT(OUT) :: TDONE
+      LOGICAL(4)  ,EXTERNAL    :: GPU$USE
+      INTEGER(4)               :: NTASKS,THISTASK,NGL
+!     ******************************************************************
+      TDONE=.FALSE.
+      IF(.NOT.THIS%TSUPER) RETURN
+      CALL MPE$QUERY(THIS%CID,NTASKS,THISTASK)
+      IF(NTASKS.NE.1) RETURN
+      IF(NRL.NE.THIS%NR1*THIS%NR2*THIS%NR3) RETURN
+      IF(.NOT.GPU$USE('FFT',NRL,(NB+1)/2,0)) RETURN
+                                 CALL TIMING$CLOCKON('RHO:GPU')
+      NGL=THIS%NGLARR(THISTASK)
+      CALL GPU$SUPRHO(THIS%NR1,THIS%NR2,THIS%NR3,NGL &
+     &           ,MAXVAL(THIS%NSTRIPELARR),THIS%IGTOSTRIPE,THIS%ISTRIPETOYZ &
+     &           ,THIS%MINUSG,NGLH,NB,PSI,F,RHO)
+                                 CALL TIMING$CLOCKOFF('RHO:GPU')
+      TDONE=.TRUE.
+      RETURN
+      END
+!
+!     ..........................................................................
+      SUBROUTINE PLANEWAVE$GPUVPSI(NGLPSI,NBH,PSI,NRL,V,HPSI,TDONE)
+!     **************************************************************************
+!     **  GPU BUILD: LOCAL-POTENTIAL PART OF H|PSI> (NDIM=1) IN ONE PASS ON   **
+!     **  THE DEVICE, FOR THE SELECTED PLANE-WAVE SET (SEE GPU$VPSI).         **
+!     **  TDONE=.FALSE.: NOTHING DONE, THE CALLER USES ITS CPU PATH. THAT IS  **
+!     **  ALWAYS THE CASE IN CPU BUILDS, WITH VESPAW_GPU=OFF, BELOW THE SIZE  **
+!     **  THRESHOLD, AND WHEN THE GRID IS DISTRIBUTED OVER SEVERAL TASKS.     **
+!     **************************************************************************
+      USE PLANEWAVE_MODULE
+      IMPLICIT NONE
+      INTEGER(4)  ,INTENT(IN)  :: NGLPSI     ! NGL, OR NGLH FOR SUPER WAVE FUNCTIONS
+      INTEGER(4)  ,INTENT(IN)  :: NBH
+      COMPLEX(8)  ,INTENT(IN)  :: PSI(NGLPSI,NBH)
+      INTEGER(4)  ,INTENT(IN)  :: NRL
+      REAL(8)     ,INTENT(IN)  :: V(NRL)
+      COMPLEX(8)  ,INTENT(OUT) :: HPSI(NGLPSI,NBH)
+      LOGICAL(4)  ,INTENT(OUT) :: TDONE
+      LOGICAL(4)  ,EXTERNAL    :: GPU$USE
+      INTEGER(4)               :: NTASKS,THISTASK,NGL
+!     **************************************************************************
+      TDONE=.FALSE.
+      CALL MPE$QUERY(THIS%CID,NTASKS,THISTASK)
+      IF(NTASKS.NE.1) RETURN
+      IF(NRL.NE.THIS%NR1*THIS%NR2*THIS%NR3) RETURN
+      IF(.NOT.GPU$USE('VPSI',NRL,NBH,0)) RETURN
+                                 CALL TIMING$CLOCKON('VPSI:GPU')
+      NGL=THIS%NGLARR(THISTASK)
+!     == MINUSG EXISTS ONLY WITH INVERSION SYMMETRY. GPU$VPSI READS IT ONLY ==
+!     == FOR SUPER WAVE FUNCTIONS, SO ANY ARRAY OF SIZE NGL STANDS IN.      ==
+      IF(THIS%TSUPER) THEN
+        CALL GPU$VPSI(.TRUE.,THIS%NR1,THIS%NR2,THIS%NR3,NGL &
+     &           ,MAXVAL(THIS%NSTRIPELARR),THIS%IGTOSTRIPE,THIS%ISTRIPETOYZ &
+     &           ,THIS%MINUSG,NGLPSI,NBH,PSI,V,HPSI)
+      ELSE
+        CALL GPU$VPSI(.FALSE.,THIS%NR1,THIS%NR2,THIS%NR3,NGL &
+     &           ,MAXVAL(THIS%NSTRIPELARR),THIS%IGTOSTRIPE,THIS%ISTRIPETOYZ &
+     &           ,THIS%IGTOSTRIPE,NGLPSI,NBH,PSI,V,HPSI)
+      END IF
+                                 CALL TIMING$CLOCKOFF('VPSI:GPU')
+      TDONE=.TRUE.
+      RETURN
+      END
+!
 !     .................................................................
       SUBROUTINE PLANEWAVE$FFT(ID,NFFT,NGL,FOFG,NRL,FOFR)
 !     ******************************************************************
@@ -2008,6 +2149,63 @@ END MODULE PLANEWAVE_MODULE
       END
 !
 !     ..................................................................
+      LOGICAL(4) FUNCTION PLANEWAVE$DEVFFTOK()
+!     ******************************************************************
+!     **  GPU BUILD: .TRUE. IF PLANEWAVE$FFTDEV CAN TRANSFORM IN THE    **
+!     **  SELECTED SET (ONE TASK HOLDS THE WHOLE GRID, NO SUPER WAVE    **
+!     **  FUNCTIONS). ALWAYS .FALSE. IN CPU BUILDS.                     **
+!     ******************************************************************
+      USE PLANEWAVE_MODULE
+      IMPLICIT NONE
+      LOGICAL(4),EXTERNAL :: GPU$ON
+      INTEGER(4)          :: NTASKS,THISTASK
+!     ******************************************************************
+      PLANEWAVE$DEVFFTOK=.FALSE.
+      IF(.NOT.GPU$ON()) RETURN
+      CALL MPE$QUERY(THIS%CID,NTASKS,THISTASK)
+      IF(NTASKS.NE.1) RETURN
+      IF(THIS%TSUPER) RETURN
+      IF(THIS%NR1L.NE.THIS%NR1) RETURN
+      PLANEWAVE$DEVFFTOK=.TRUE.
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE PLANEWAVE$FFTDEV(ID,NFFT,NGL,FOFG,NRL,FOFR)
+!     ******************************************************************
+!     **  GPU BUILD: AS PLANEWAVE$FFT, BUT FOFG AND FOFR ARE ON THE     **
+!     **  DEVICE AND THE TRANSFORM STAYS THERE (NO HOST COPY, NO SIZE   **
+!     **  THRESHOLD). FOR 'RTOG' THE DEVICE COPY OF FOFR IS OVERWRITTEN.**
+!     **  THE CALLER CHECKED PLANEWAVE$DEVFFTOK.                        **
+!     ******************************************************************
+      USE PLANEWAVE_MODULE
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN)    :: ID
+      INTEGER(4)  ,INTENT(IN)    :: NFFT
+      INTEGER(4)  ,INTENT(IN)    :: NGL
+      INTEGER(4)  ,INTENT(IN)    :: NRL
+      COMPLEX(8)  ,INTENT(INOUT) :: FOFG(NGL,NFFT)
+      COMPLEX(8)  ,INTENT(INOUT) :: FOFR(NRL,NFFT)
+      INTEGER(4)                 :: NTASKS,THISTASK
+!     ******************************************************************
+      CALL MPE$QUERY(THIS%CID,NTASKS,THISTASK)
+      IF(NTASKS.NE.1.OR.THIS%TSUPER.OR.NGL.NE.THIS%NGLARR(THISTASK) &
+     &   .OR.NRL.NE.THIS%NR1*THIS%NR2*THIS%NR3) THEN
+        CALL ERROR$MSG('DEVICE FFT NEEDS ONE TASK WITH THE WHOLE GRID')
+        CALL ERROR$I4VAL('NTASKS',NTASKS)
+        CALL ERROR$I4VAL('NGL',NGL)
+        CALL ERROR$I4VAL('NRL',NRL)
+        CALL ERROR$STOP('PLANEWAVE$FFTDEV')
+      END IF
+                                 CALL TIMING$CLOCKON('FFT:GPU')
+      CALL GPU$PWFFT(ID,THIS%NR1,THIS%NR2,THIS%NR3,NGL,NFFT &
+     &              ,MAXVAL(THIS%NSTRIPELARR),THIS%IGTOSTRIPE,THIS%ISTRIPETOYZ &
+     &              ,FOFG,FOFR)
+                                 CALL TIMING$CLOCKOFF('FFT:GPU')
+      RETURN
+      END
+!
+!     ..................................................................
       SUBROUTINE PLANEWAVE_FFTGTOR(cid,ntasks_,NGL,NRL,NR1,NR2,NR3 &
      &           ,NSTRIPELX,NSTRIPELARR,NR1LARR,IGTOSTRIPE,ISTRIPETOYZ &
      &           ,FOFG,FOFR)
@@ -2044,6 +2242,7 @@ END MODULE PLANEWAVE_MODULE
       INTEGER(4)                :: IND1,IND2,STRIDE2
       INTEGER(4)                :: IG
       INTEGER(4)                 :: ntasks,THISTASK
+      LOGICAL(4)   ,EXTERNAL    :: GPU$USE
 !     ******************************************************************
       CALL MPE$QUERY(cid,NTASKS,THISTASK)
       if(ntasks.ne.ntasks_) then
@@ -2053,6 +2252,17 @@ END MODULE PLANEWAVE_MODULE
       IF(MAX(NR1,NR2,NR3).GT.2048) THEN
         CALL ERROR$MSG('INSUFFICIENT SIZE FOR AUXILIARY ARRAYS') 
         CALL ERROR$STOP('PLANEWAVE_FFTGTOR')
+      END IF
+!     == GPU BUILD: A TASK THAT HOLDS THE WHOLE GRID DOES ONE BATCHED 3D ==
+!     == CUFFT INSTEAD OF THE STRIPE PASSES BELOW (SEE VESPAW_GPU.F90)   ==
+      IF(NTASKS.EQ.1) THEN
+        IF(GPU$USE('FFT',NR1*NR2*NR3,1,0)) THEN
+                                 CALL TIMING$CLOCKON('FFT:GPU')
+          CALL GPU$PWFFT('GTOR',NR1,NR2,NR3,NGL,1,NSTRIPELX,IGTOSTRIPE &
+     &                  ,ISTRIPETOYZ,FOFG,FOFR)
+                                 CALL TIMING$CLOCKOFF('FFT:GPU')
+          RETURN
+        END IF
       END IF
       NSTRIPEL=NSTRIPELARR(THISTASK)
       NR1LX=MAXVAL(NR1LARR)
@@ -2213,6 +2423,7 @@ END MODULE PLANEWAVE_MODULE
       INTEGER(4)                :: NSTRIPEL
       INTEGER(4)                :: IG
       INTEGER(4)                 :: ntasks,THISTASK
+      LOGICAL(4)   ,EXTERNAL    :: GPU$USE
 !     ******************************************************************
       CALL MPE$QUERY(cid,NTASKS,THISTASK)
       if(ntasks.ne.ntasks_) then
@@ -2221,6 +2432,17 @@ END MODULE PLANEWAVE_MODULE
       end if
       NR1L=NR1LARR(THISTASK)
       NR1LX=MAXVAL(NR1LARR)
+!     == GPU BUILD: A TASK THAT HOLDS THE WHOLE GRID DOES ONE BATCHED 3D ==
+!     == CUFFT INSTEAD OF THE STRIPE PASSES BELOW (SEE VESPAW_GPU.F90)   ==
+      IF(NTASKS.EQ.1) THEN
+        IF(GPU$USE('FFT',NR1*NR2*NR3,1,0)) THEN
+                                 CALL TIMING$CLOCKON('FFT:GPU')
+          CALL GPU$PWFFT('RTOG',NR1,NR2,NR3,NGL,1,NSTRIPELX,IGTOSTRIPE &
+     &                  ,ISTRIPETOYZ,FOFG,FOFR)
+                                 CALL TIMING$CLOCKOFF('FFT:GPU')
+          RETURN
+        END IF
+      END IF
       NSTRIPEL=NSTRIPELARR(THISTASK)
 !
 !     ==================================================================
@@ -2408,6 +2630,7 @@ END MODULE PLANEWAVE_MODULE
       INTEGER(4)                :: IND1,IND2,STRIDE2
       INTEGER(4)                :: IG,IFFT
       INTEGER(4)                :: ntasks,THISTASK
+      LOGICAL(4)   ,EXTERNAL    :: GPU$USE
 !     ******************************************************************
       CALL MPE$QUERY(cid,NTASKS,THISTASK)
       if(ntasks.ne.ntasks_) then
@@ -2417,6 +2640,24 @@ END MODULE PLANEWAVE_MODULE
       IF(MAX(NR1,NR2,NR3).GT.2048) THEN
         CALL ERROR$MSG('INSUFFICIENT SIZE FOR AUXILIARY ARRAYS')
         CALL ERROR$STOP('PLANEWAVE_FFTGTOR_MU')
+      END IF
+!     == GPU BUILD: A TASK THAT HOLDS THE WHOLE GRID DOES ONE BATCHED 3D ==
+!     == CUFFT INSTEAD OF THE STRIPE PASSES BELOW (SEE VESPAW_GPU.F90)   ==
+      IF(NTASKS.EQ.1) THEN
+        IF(GPU$USE('FFT',NR1*NR2*NR3,NFFT,0)) THEN
+                                 CALL TIMING$CLOCKON('FFT:GPU')
+          CALL GPU$PWFFT('GTOR',NR1,NR2,NR3,NGL,NFFT,NSTRIPELX,IGTOSTRIPE &
+     &                  ,ISTRIPETOYZ,FOFG,FOFR)
+                                 CALL TIMING$CLOCKOFF('FFT:GPU')
+          RETURN
+        END IF
+      ELSE IF(GPU$USE('FFT',NR1*NR2*NR3,NFFT,0)) THEN
+!       == GPU BUILD, GRID DISTRIBUTED: THE SAME THREE PASSES ON THE DEVICE ==
+                                 CALL TIMING$CLOCKON('FFT:GPUDIST')
+        CALL PLANEWAVE_DFFTGPU('GTOR',CID,NTASKS,THISTASK,NFFT,NGL,NRL,NR1,NR2,NR3 &
+     &        ,NSTRIPELX,NSTRIPELARR,NR1LARR,IGTOSTRIPE,ISTRIPETOYZ,FOFG,FOFR)
+                                 CALL TIMING$CLOCKOFF('FFT:GPUDIST')
+        RETURN
       END IF
       NSTRIPEL=NSTRIPELARR(THISTASK)
       NR1LX=MAXVAL(NR1LARR)
@@ -2576,6 +2817,74 @@ END MODULE PLANEWAVE_MODULE
       END
 !
 !     ..................................................................
+      SUBROUTINE PLANEWAVE_DFFTGPU(ID,CID,NTASKS,THISTASK,NFFT,NGL,NRL &
+     &          ,NR1,NR2,NR3,NSTRIPELX,NSTRIPELARR,NR1LARR,IGTOSTRIPE,ISTRIPETOYZ &
+     &          ,FOFG,FOFR)
+!     ******************************************************************
+!     **  GPU BUILD: PLANEWAVE_FFTGTOR_MU / _FFTRTOG_MU FOR A GRID      **
+!     **  DISTRIBUTED OVER NTASKS>1 TASKS. THE STRIPE PASS (GPU$DFFT1)  **
+!     **  AND THE PLANE PASS (GPU$DFFT2) RUN ON THE DEVICE, THE         **
+!     **  TRANSPOSE BETWEEN THEM IS THE SAME MPE$TRANSPOSE (ALLTOALL) AS**
+!     **  ON THE CPU, ON HOST COPIES. THE BANDS GO IN CHUNKS WHOSE SIZE **
+!     **  DEPENDS ONLY ON GLOBAL SIZES, SO ALL TASKS CALL THE TRANSPOSE **
+!     **  EQUALLY OFTEN WITH EQUAL LENGTHS.                             **
+!     ******************************************************************
+      USE MPE_MODULE
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN)   :: ID
+      CHARACTER(*),INTENT(IN)   :: CID
+      INTEGER(4)  ,INTENT(IN)   :: NTASKS,THISTASK
+      INTEGER(4)  ,INTENT(IN)   :: NFFT,NGL,NRL,NR1,NR2,NR3,NSTRIPELX
+      INTEGER(4)  ,INTENT(IN)   :: NSTRIPELARR(NTASKS)
+      INTEGER(4)  ,INTENT(IN)   :: NR1LARR(NTASKS)
+      INTEGER(4)  ,INTENT(IN)   :: IGTOSTRIPE(NGL)
+      INTEGER(4)  ,INTENT(IN)   :: ISTRIPETOYZ(NSTRIPELX,NTASKS)
+      COMPLEX(8)                :: FOFG(NGL,NFFT)   ! IN OR OUT (ID)
+      COMPLEX(8)                :: FOFR(NRL,NFFT)   ! OUT OR IN (ID)
+      COMPLEX(8)  ,ALLOCATABLE  :: UIU(:,:,:,:)
+      INTEGER(4)                :: NR1L,NR1LX,NSTRIPEL,NBMAX,NB,I0
+      REAL(8)                   :: SVAR
+!     ******************************************************************
+      NR1L=NR1LARR(THISTASK)
+      NR1LX=MAXVAL(NR1LARR)
+      NSTRIPEL=NSTRIPELARR(THISTASK)
+!     == BYTES PER TRANSFORM FROM GLOBAL SIZES ONLY (SAME ON ALL TASKS) ====
+      SVAR=16.D0*(REAL(NR1,KIND=8)*REAL(NSTRIPELX,KIND=8) &
+     &           +2.D0*REAL(NR1LX,KIND=8)*REAL(NSTRIPELX,KIND=8)*REAL(NTASKS,KIND=8) &
+     &           +REAL(NR1LX,KIND=8)*REAL(NR2,KIND=8)*REAL(NR3,KIND=8))
+      NBMAX=MAX(1,INT(5.D8/SVAR))
+      NB=1
+      DO WHILE(2*NB.LE.NBMAX)
+        NB=2*NB
+      ENDDO
+      NBMAX=NB
+      I0=1
+      DO WHILE(I0.LE.NFFT)
+        NB=NBMAX
+        DO WHILE(NB.GT.NFFT-I0+1)
+          NB=NB/2
+        ENDDO
+        ALLOCATE(UIU(NR1LX,NSTRIPELX,NB,NTASKS))
+        IF(ID.EQ.'GTOR') THEN
+          CALL GPU$DFFT1('GTOR',NR1*NR2*NR3,NR1,NSTRIPEL,NSTRIPELX,NTASKS,NR1LX &
+     &                  ,NR1LARR,NGL,NB,IGTOSTRIPE,FOFG(1,I0),UIU)
+          CALL MPE$TRANSPOSE(CID,UIU)
+          CALL GPU$DFFT2('GTOR',NR2,NR3,NR1L,NSTRIPELX,NTASKS,NSTRIPELARR &
+     &                  ,ISTRIPETOYZ,NR1LX,NB,UIU,FOFR(1,I0))
+        ELSE
+          CALL GPU$DFFT2('RTOG',NR2,NR3,NR1L,NSTRIPELX,NTASKS,NSTRIPELARR &
+     &                  ,ISTRIPETOYZ,NR1LX,NB,UIU,FOFR(1,I0))
+          CALL MPE$TRANSPOSE(CID,UIU)
+          CALL GPU$DFFT1('RTOG',NR1*NR2*NR3,NR1,NSTRIPEL,NSTRIPELX,NTASKS,NR1LX &
+     &                  ,NR1LARR,NGL,NB,IGTOSTRIPE,FOFG(1,I0),UIU)
+        END IF
+        DEALLOCATE(UIU)
+        I0=I0+NB
+      ENDDO
+      RETURN
+      END
+!
+!     ..................................................................
       SUBROUTINE PLANEWAVE_FFTRTOG_MU(cid,ntasks_,NFFT,NGL,NRL,NR1,NR2,NR3 &
      &          ,NSTRIPELX,NSTRIPELARR,NR1LARR,IGTOSTRIPE,ISTRIPETOYZ &
      &          ,FOFG,FOFR)
@@ -2617,6 +2926,7 @@ END MODULE PLANEWAVE_MODULE
       INTEGER(4)                :: NSTRIPEL
       INTEGER(4)                :: IG,IFFT
       INTEGER(4)                :: ntasks,THISTASK
+      LOGICAL(4)   ,EXTERNAL    :: GPU$USE
 !     ******************************************************************
       CALL MPE$QUERY(cid,NTASKS,THISTASK)
       if(ntasks.ne.ntasks_) then
@@ -2625,6 +2935,24 @@ END MODULE PLANEWAVE_MODULE
       end if
       NR1L=NR1LARR(THISTASK)
       NR1LX=MAXVAL(NR1LARR)
+!     == GPU BUILD: A TASK THAT HOLDS THE WHOLE GRID DOES ONE BATCHED 3D ==
+!     == CUFFT INSTEAD OF THE STRIPE PASSES BELOW (SEE VESPAW_GPU.F90)   ==
+      IF(NTASKS.EQ.1) THEN
+        IF(GPU$USE('FFT',NR1*NR2*NR3,NFFT,0)) THEN
+                                 CALL TIMING$CLOCKON('FFT:GPU')
+          CALL GPU$PWFFT('RTOG',NR1,NR2,NR3,NGL,NFFT,NSTRIPELX,IGTOSTRIPE &
+     &                  ,ISTRIPETOYZ,FOFG,FOFR)
+                                 CALL TIMING$CLOCKOFF('FFT:GPU')
+          RETURN
+        END IF
+      ELSE IF(GPU$USE('FFT',NR1*NR2*NR3,NFFT,0)) THEN
+!       == GPU BUILD, GRID DISTRIBUTED: THE SAME THREE PASSES ON THE DEVICE ==
+                                 CALL TIMING$CLOCKON('FFT:GPUDIST')
+        CALL PLANEWAVE_DFFTGPU('RTOG',CID,NTASKS,THISTASK,NFFT,NGL,NRL,NR1,NR2,NR3 &
+     &        ,NSTRIPELX,NSTRIPELARR,NR1LARR,IGTOSTRIPE,ISTRIPETOYZ,FOFG,FOFR)
+                                 CALL TIMING$CLOCKOFF('FFT:GPUDIST')
+        RETURN
+      END IF
       NSTRIPEL=NSTRIPELARR(THISTASK)
 !
 !     ==================================================================
@@ -2803,6 +3131,7 @@ END MODULE PLANEWAVE_MODULE
       INTEGER(4)                :: NGAMMA
       INTEGER(4)                :: I1,I2,IDIM
       COMPLEX(8)  ,ALLOCATABLE  :: F2M(:,:)
+      COMPLEX(8)  ,ALLOCATABLE  :: F1G(:,:),F2G(:,:)
       LOGICAL(4)  ,PARAMETER    :: TESSL=.TRUE.
 !     ******************************************************************
                           CALL TIMING$CLOCKON('PLANEWAVE$SCALARPRODUCT')
@@ -2835,17 +3164,33 @@ END MODULE PLANEWAVE_MODULE
 !     ==  COMPLETE FOR SUPERWAVE FUNCTION INTERFACE                   ==
 !     ==================================================================
       IF(THIS%TSUPER) THEN
-        MAT(:,:)=2.D0*MAT(:,:)
+!       == BOTH FUNCTIONS ARE REAL IN REAL SPACE (F(-G)=F(G)^*), SO THE   ==
+!       == FULL-SPHERE SUM IS 2*RE(SUM OVER G.NE.0 OF THE HALF SPHERE)    ==
+!       == PLUS RE(F1(0))*RE(F2(0)). THE IMAGINARY PART OF THE HALF-SPHERE ==
+!       == SUM IS SPURIOUS: KEEPING IT GAVE COMPLEX OVERLAPS, HAMILTONIAN ==
+!       == MATRICES AND PROJECTIONS, WHOSE ROTATIONS DESTROY              ==
+!       == F(-G)=F(G)^* (GAMMASUPER=T). AN IMAGINARY PART OF F(0) IS NOT  ==
+!       == PART OF THE FUNCTION (SAME RULE AS IN PLANEWAVE$SUPFFT).       ==
+        MAT(:,:)=CMPLX(2.D0*REAL(MAT(:,:),KIND=8),0.D0,KIND=8)
         NGAMMA=THIS%NGAMMA
         IF(NGAMMA.NE.0) THEN
-          DO I1=1,N1
-            DO I2=1,N2
+!         == G=0 COEFFICIENTS GATHERED FIRST: SAME ARITHMETIC IN THE SAME ==
+!         == ORDER, BUT WITHOUT A STRIDE-NGL CACHE MISS PER (I1,I2) PAIR  ==
+          ALLOCATE(F1G(NDIM,N1))
+          ALLOCATE(F2G(NDIM,N2))
+          F1G(:,:)=F1(NGAMMA,:,:)
+          F2G(:,:)=F2(NGAMMA,:,:)
+          DO I2=1,N2
+            DO I1=1,N1
               DO IDIM=1,NDIM
                 MAT(I1,I2)=MAT(I1,I2) &
-     &                    -CONJG(F1(NGAMMA,IDIM,I1))*F2(NGAMMA,IDIM,I2)
+     &            -2.D0*REAL(CONJG(F1G(IDIM,I1))*F2G(IDIM,I2),KIND=8) &
+     &            +REAL(F1G(IDIM,I1),KIND=8)*REAL(F2G(IDIM,I2),KIND=8)
               ENDDO
             ENDDO
           ENDDO
+          DEALLOCATE(F1G)
+          DEALLOCATE(F2G)
         ENDIF
       END IF
 !
@@ -2853,6 +3198,155 @@ END MODULE PLANEWAVE_MODULE
 !     ==  MULTIPLY WITH GWEIGHT                                       ==
 !     ==================================================================
       MAT=MAT*THIS%GWEIGHT
+                         CALL TIMING$CLOCKOFF('PLANEWAVE$SCALARPRODUCT')
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE PLANEWAVE$SCALARPRODUCTDEV(NGL,NDIM,N1,F1,N2,F2,MAT)
+!     ******************************************************************
+!     **  GPU BUILD: <F1|F2> AS PLANEWAVE$SCALARPRODUCT('',...), FOR  **
+!     **  F1 AND F2 WHOSE VALID COPY IS ON THE DEVICE (DAVIDSON BLOCK **
+!     **  ARRAYS BETWEEN GPU$CREATEC8 AND GPU$DROPC8). THE PRODUCT IS **
+!     **  FORMED THERE, THE G=0 COEFFICIENTS ARE FETCHED FROM THERE,  **
+!     **  AND THE REST IS THE SAME HOST ARITHMETIC AS THE HOST        **
+!     **  ROUTINE. NOT USED BY CPU BUILDS.                            **
+!     ******************************************************************
+      USE PLANEWAVE_MODULE
+      IMPLICIT NONE
+      INTEGER(4)  ,INTENT(IN)   :: NDIM
+      INTEGER(4)  ,INTENT(IN)   :: NGL
+      INTEGER(4)  ,INTENT(IN)   :: N1
+      INTEGER(4)  ,INTENT(IN)   :: N2
+      COMPLEX(8)  ,INTENT(IN)   :: F1(NGL,NDIM,N1)
+      COMPLEX(8)  ,INTENT(IN)   :: F2(NGL,NDIM,N2)
+      COMPLEX(8)  ,INTENT(OUT)  :: MAT(N1,N2)
+      INTEGER(4)                :: NGAMMA
+      INTEGER(4)                :: I1,I2,IDIM
+      COMPLEX(8)  ,ALLOCATABLE  :: F1G(:,:),F2G(:,:)
+!     ******************************************************************
+                          CALL TIMING$CLOCKON('PLANEWAVE$SCALARPRODUCT')
+      MAT(:,:)=(0.D0,0.D0)
+      CALL GPU$ZGEMM('C','N',N1,N2,NGL*NDIM,(1.D0,0.D0),F1,NGL*NDIM &
+     &              ,F2,NGL*NDIM,(0.D0,0.D0),MAT,N1)
+      IF(THIS%TSUPER) THEN
+!       == SEE PLANEWAVE$SCALARPRODUCT ==================================
+        MAT(:,:)=CMPLX(2.D0*REAL(MAT(:,:),KIND=8),0.D0,KIND=8)
+        NGAMMA=THIS%NGAMMA
+        IF(NGAMMA.NE.0) THEN
+          ALLOCATE(F1G(NDIM,N1))
+          ALLOCATE(F2G(NDIM,N2))
+          CALL GPU$ROWC8(NGL,NDIM*N1,NGAMMA,F1,F1G)
+          CALL GPU$ROWC8(NGL,NDIM*N2,NGAMMA,F2,F2G)
+          DO I2=1,N2
+            DO I1=1,N1
+              DO IDIM=1,NDIM
+                MAT(I1,I2)=MAT(I1,I2) &
+     &            -2.D0*REAL(CONJG(F1G(IDIM,I1))*F2G(IDIM,I2),KIND=8) &
+     &            +REAL(F1G(IDIM,I1),KIND=8)*REAL(F2G(IDIM,I2),KIND=8)
+              ENDDO
+            ENDDO
+          ENDDO
+          DEALLOCATE(F1G)
+          DEALLOCATE(F2G)
+        ENDIF
+      END IF
+      MAT=MAT*THIS%GWEIGHT
+                         CALL TIMING$CLOCKOFF('PLANEWAVE$SCALARPRODUCT')
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE PLANEWAVE$COLDOTDEV(NGL,NDIM,N,F1,F2,DOT)
+!     ******************************************************************
+!     **  GPU BUILD: DOT(I)=REAL(<F1(I)|F2(I)>), THE DIAGONAL OF        **
+!     **  PLANEWAVE$SCALARPRODUCT('',...), FOR F1 AND F2 ON THE DEVICE  **
+!     **  (SEE PLANEWAVE$SCALARPRODUCTDEV). NOT USED BY CPU BUILDS.     **
+!     ******************************************************************
+      USE PLANEWAVE_MODULE
+      IMPLICIT NONE
+      INTEGER(4)  ,INTENT(IN)   :: NGL,NDIM,N
+      COMPLEX(8)  ,INTENT(IN)   :: F1(NGL,NDIM,N)
+      COMPLEX(8)  ,INTENT(IN)   :: F2(NGL,NDIM,N)
+      REAL(8)     ,INTENT(OUT)  :: DOT(N)
+      COMPLEX(8)  ,ALLOCATABLE  :: C(:),F1G(:,:),F2G(:,:)
+      INTEGER(4)                :: NGAMMA,I,IDIM
+!     ******************************************************************
+      IF(N.LE.0) RETURN
+                          CALL TIMING$CLOCKON('PLANEWAVE$SCALARPRODUCT')
+      ALLOCATE(C(N))
+      CALL GPU$COLDOT(NGL*NDIM,N,F1,F2,C)
+      IF(THIS%TSUPER) THEN
+        DOT(:)=2.D0*REAL(C(:),KIND=8)
+        NGAMMA=THIS%NGAMMA
+        IF(NGAMMA.NE.0) THEN
+          ALLOCATE(F1G(NDIM,N))
+          ALLOCATE(F2G(NDIM,N))
+          CALL GPU$ROWC8(NGL,NDIM*N,NGAMMA,F1,F1G)
+          CALL GPU$ROWC8(NGL,NDIM*N,NGAMMA,F2,F2G)
+          DO I=1,N
+            DO IDIM=1,NDIM
+              DOT(I)=DOT(I)-2.D0*REAL(CONJG(F1G(IDIM,I))*F2G(IDIM,I),KIND=8) &
+     &              +REAL(F1G(IDIM,I),KIND=8)*REAL(F2G(IDIM,I),KIND=8)
+            ENDDO
+          ENDDO
+          DEALLOCATE(F1G)
+          DEALLOCATE(F2G)
+        END IF
+      ELSE
+        DOT(:)=REAL(C(:),KIND=8)
+      END IF
+      DOT=DOT*THIS%GWEIGHT
+      DEALLOCATE(C)
+                         CALL TIMING$CLOCKOFF('PLANEWAVE$SCALARPRODUCT')
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE PLANEWAVE$RMMBMATDEV(NGL,NS,NHX,NACT,IACT,NH,RH,BMAT)
+!     ******************************************************************
+!     **  GPU BUILD, NDIM=1: BMAT(:,:,KA)=REAL(<RH_J|RH_K>) OF THE      **
+!     **  RESIDUAL HISTORY OF BAND IACT(KA), AS RMM_DIIS_COEFF FORMS IT **
+!     **  WITH PLANEWAVE$SCALARPRODUCT('=',...), FOR RH(NGL,NS,0:NHX-1) **
+!     **  ON THE DEVICE. LOCAL PLANE WAVES ONLY, THE CALLER SUMS OVER   **
+!     **  THE K-GROUP. NOT USED BY CPU BUILDS.                          **
+!     ******************************************************************
+      USE PLANEWAVE_MODULE
+      IMPLICIT NONE
+      INTEGER(4)  ,INTENT(IN)   :: NGL,NS,NHX,NACT
+      INTEGER(4)  ,INTENT(IN)   :: IACT(NACT)
+      INTEGER(4)  ,INTENT(IN)   :: NH(NS)
+      COMPLEX(8)  ,INTENT(IN)   :: RH(NGL,NS,0:NHX-1)
+      REAL(8)     ,INTENT(OUT)  :: BMAT(NHX,NHX,NACT)
+      COMPLEX(8)  ,ALLOCATABLE  :: BC(:,:,:),RG(:,:)
+      INTEGER(4)                :: NGAMMA,KA,J,K,L
+!     ******************************************************************
+                          CALL TIMING$CLOCKON('PLANEWAVE$SCALARPRODUCT')
+      ALLOCATE(BC(NHX,NHX,NACT))
+      CALL GPU$RMMBMAT(NGL,NS,NHX,NACT,IACT,NH,RH,BC)
+      IF(THIS%TSUPER) THEN
+        BMAT(:,:,:)=2.D0*REAL(BC(:,:,:),KIND=8)
+        NGAMMA=THIS%NGAMMA
+        IF(NGAMMA.NE.0) THEN
+          ALLOCATE(RG(NS,0:NHX-1))
+          CALL GPU$ROWC8(NGL,NS*NHX,NGAMMA,RH,RG)
+          DO KA=1,NACT
+            L=IACT(KA)
+            DO K=1,NH(L)
+              DO J=1,NH(L)
+                BMAT(J,K,KA)=BMAT(J,K,KA) &
+     &            -2.D0*REAL(CONJG(RG(L,J-1))*RG(L,K-1),KIND=8) &
+     &            +REAL(RG(L,J-1),KIND=8)*REAL(RG(L,K-1),KIND=8)
+              ENDDO
+            ENDDO
+          ENDDO
+          DEALLOCATE(RG)
+        END IF
+      ELSE
+        BMAT(:,:,:)=REAL(BC(:,:,:),KIND=8)
+      END IF
+      BMAT=BMAT*THIS%GWEIGHT
+      DEALLOCATE(BC)
                          CALL TIMING$CLOCKOFF('PLANEWAVE$SCALARPRODUCT')
       RETURN
       END
@@ -2981,6 +3475,14 @@ END MODULE PLANEWAVE_MODULE
         ALLOCATE(XTMP(NDIM,NGLX))
         DO TOTASK=NTASKS,1,-1
           NGSEND=0
+          IF(TSUPER) THEN
+!           == HALF SPHERE: TASKOFIG REFERS TO THE FULL-SPHERE LIST. THE   ==
+!           == GLOBAL HALF-SPHERE ARRAY IS THE CONCATENATION OF THE TASKS' ==
+!           == LOCAL ARRAYS (SAME ORDER AS IN PLANEWAVE$COLLECT)           ==
+            NGSEND=THIS%NGHARR(TOTASK)
+            I=SUM(THIS%NGHARR(1:TOTASK-1))
+            XTMP(:,1:NGSEND)=XGLOB(:,I+1:I+NGSEND)
+          ELSE
           DO I=1,NG
             IF(THIS%TASKOFIG(I).EQ.TOTASK) THEN
               NGSEND=NGSEND+1
@@ -2991,6 +3493,7 @@ END MODULE PLANEWAVE_MODULE
               XTMP(:,NGSEND)=XGLOB(:,I)
             ENDIF
           ENDDO
+          END IF
           IF(TOTASK.NE.1) THEN
             CALL MPE$SEND(THIS%CID,TOTASK,10,XTMP(:,1:NGSEND))
           ELSE
@@ -3082,19 +3585,30 @@ END MODULE PLANEWAVE_MODULE
               CALL ERROR$STOP('PLANEWAVE_COLLECT')
             END IF
             CALL MPE$RECEIVE(THIS%CID,FROMTASK,FROMTASK*2+1,X_LOCTMP)
+            IF(TSUPER) THEN
+!             == HALF SPHERE: CONCATENATION OF THE LOCAL ARRAYS (TASKOFIG ==
+!             == REFERS TO THE FULL-SPHERE LIST), SEE PLANEWAVE$DISTRIBUTE ==
+              IG=SUM(THIS%NGHARR(1:FROMTASK-1))
+              XGLOB(:,IG+1:IG+NGFROM)=X_LOCTMP(:,1:NGFROM)
+            ELSE
             IGL=0
             DO IG=1,NG
               IF(THIS%TASKOFIG(IG).NE.FROMTASK) CYCLE
               IGL=IGL+1
               XGLOB(:,IG)=X_LOCTMP(:,IGL)
             ENDDO
+            END IF
           ELSE
+            IF(TSUPER) THEN
+              XGLOB(:,1:NGL)=XLOC(:,1:NGL)
+            ELSE
             IGL=0
             DO IG=1,NG
               IF(THIS%TASKOFIG(IG).NE.1) CYCLE
               IGL=IGL+1
               XGLOB(:,IG)=XLOC(:,IGL)
             ENDDO
+            END IF
           END IF
         ENDDO
       ELSE

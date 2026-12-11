@@ -1,0 +1,15 @@
+# MG -- HBS with 2s2p in valence (ZV 10), radii 0.5 RCOV, promoted 2026-12-08.
+# mg_ndlss_v0 (no semicore) is 1-3 % too small in the ACWF oxides although the metal is fine.
+# ACWF volume error (%): mg_ndlss_v0: FCC +0.27, BCC +0.17, Mg2O -0.85, MgO -2.38, MgO2 -2.48
+#   -> mg_hbs_sc_v1: FCC +0.20, BCC +0.05, Mg2O +0.13, MgO +0.13, MgO2 -0.01
+#   (regression_hard/setup_verification, fit_80ry.txt, one k-mesh per EOS)
+  !SPECIES NAME='MG' NPRO=2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='MG_HBS_SC_V1' EL='MG' ZV=10. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

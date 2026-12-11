@@ -56,8 +56,9 @@ occupations (`OPTIMIZER='EDFT' MIXER='VARIATIONAL'`).
 - **Delocalized meta-GGA (`TSCANDELOC=T`).** Cold starts can become
   numerically unstable, and the restart is only readable by another
   `TSCANDELOC=T` run. The onsite PBE-SL0r recipe is better validated.
-- **`GAMMASUPER=T` is not correct yet.** It converges to a wrong
-  energy; do not use it.
+- **`GAMMASUPER=T` with plane-wave hybrids.** The half-sphere storage
+  is not yet implemented in the Fock exchange; `!FOCK` refuses it. The
+  standard Γ-point storage works with hybrids.
 - **Dipole correction:** the stress is not corrected.
 - **Bit-level reproducibility.** Repeated runs can differ by ~3×10⁻¹⁰ H
   (vectorization order). Compare results with a tolerance, not bitwise.

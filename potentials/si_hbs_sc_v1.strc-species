@@ -1,0 +1,15 @@
+# SI -- HBS with 2s2p in valence (ZV 12), radii 0.5 RCOV, added 2026-12-09 as an OPTION for oxides and silicates.
+# The default stays si_ndlss_v0 (ZV 4, three times fewer electrons).
+# ACWF volume error (%): si_ndlss_v0: FCC -0.12, BCC -0.37, SiO -0.46, Si2O3 -0.73, SiO2 -0.38
+#   -> si_hbs_sc_v1: FCC +0.61, BCC +0.16, SiO -0.11, Si2O3 -0.05, SiO2 +0.07
+#   (regression_hard/setup_verification, fit_80ry.txt, one k-mesh per EOS)
+  !SPECIES NAME='SI' NPRO=2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='SI_HBS_SC_V1' EL='SI' ZV=12. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

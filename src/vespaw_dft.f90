@@ -809,6 +809,33 @@ MODULE DFT_MODULE
       END
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE DFT$XCKEY(N,KEY)
+!     **************************************************************************
+!     **  THE SETTINGS THAT DECIDE WHAT DFT RETURNS, AS N=8 NUMBERS. TWO      **
+!     **  EQUAL KEYS MEAN EQUAL RESULTS FOR EQUAL INPUT (USED TO REUSE THE    **
+!     **  CORE XC ENERGY, AUGMENTATION_COREXC).                               **
+!     **************************************************************************
+      USE DFT_MODULE
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)  :: N
+      REAL(8)   ,INTENT(OUT) :: KEY(N)
+!     **************************************************************************
+      IF(N.NE.8) THEN
+        CALL ERROR$MSG('KEY MUST HAVE 8 ELEMENTS')
+        CALL ERROR$STOP('DFT$XCKEY')
+      END IF
+      KEY(1)=REAL(IT,KIND=8)
+      KEY(2)=MERGE(1.D0,0.D0,TSPIN)
+      KEY(3)=MERGE(1.D0,0.D0,TCORRELATION)
+      KEY(4)=MERGE(1.D0,0.D0,THYBOFF)
+      KEY(5)=SCALEX
+      KEY(6)=SCALEXHYB
+      KEY(7)=HYBSRA
+      KEY(8)=HYBMU
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
       SUBROUTINE DFT(RHOT,RHOS,GRHOT2,GRHOS2,GRHOST &
      &              ,EXC,VXCT,VXCS,GVXCT2,GVXCS2,GVXCST)
 !     **************************************************************************

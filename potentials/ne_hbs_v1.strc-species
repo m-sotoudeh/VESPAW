@@ -1,0 +1,13 @@
+# NE -- HBS (ZV 8) with MATCHAE=T, two partial waves for s and p, radii 0.5 RCOV, promoted 2026-12-09.
+# ACWF volume error fcc/bcc: ne_ndlss_v0 (one projector per channel) +18.36/+17.90 %  ->  ne_hbs_v1 +0.06/+0.09 %
+#   (radii 0.7 RCOV: +2.55/+2.59 %; regression_hard/setup_verification, fit_80ry.txt, one k-mesh per EOS)
+  !SPECIES NAME='NE' NPRO=2 2 1 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='NE_HBS_V1' EL='NE' ZV=8. TYPE='HBS' MATCHAE=T
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

@@ -137,6 +137,17 @@ REAL(8)   ,POINTER     :: VKER(:)=>NULL()
 REAL(8)   ,POINTER     :: YLMGF(:,:)=>NULL()
 REAL(8)   ,POINTER     :: FGQ(:,:,:)=>NULL()
 COMPLEX(8),POINTER     :: EIGRF(:,:)=>NULL()
+INTEGER(4)             :: IQSELF=0      ! SET MADE CURRENT BY FOCK_SELECTQ
+!== GPU BUILD: PHIR HAS A VALID DEVICE COPY (FOCK_PHIRDEV). EVERY ROUTINE THAT ==
+!== CHANGES PHIR DROPS IT FIRST (FOCK_PHIRSTALE).                              ==
+LOGICAL(4)             :: TPHIRDEV=.FALSE.
+!== GPU BUILD: COMPENSATION-CHARGE MATRIX OF ONE SET, KEPT ON THE DEVICE      ==
+!== (FOCK_CMATON). CMATF(G,IRLM0F(R)+LM)=(-I)^L EXP(-IKR) Y_LM F_L, SO THAT   ==
+!== FOCK_ADDCOMP, FOCK_ADDQL AND FOCK_COMPPROJ BECOME ONE PRODUCT EACH.       ==
+INTEGER(4)             :: IQCMATF=0     ! SET HELD IN CMATF, 0: NONE OR STALE
+INTEGER(4)             :: NRLMF=0       ! SUM OF LMXC OVER THE ATOMS
+INTEGER(4),ALLOCATABLE :: IRLM0F(:)     ! (NATF) COLUMN OFFSET OF EACH ATOM
+COMPLEX(8),ALLOCATABLE :: CMATF(:,:)    ! (NGLF,NRLMF)
 !== SPECIES AND ATOMS ==========================================================
 INTEGER(4)             :: NSPF=0
 TYPE(FOCKSP_TYPE),ALLOCATABLE :: SPF(:)
@@ -176,6 +187,7 @@ CONTAINS
         YLMGF=>QS(IQ)%YLM
         FGQ=>QS(IQ)%FG
         EIGRF=>QS(IQ)%EIGR
+        IQSELF=IQ
         CALL PLANEWAVE$SELECT(QS(IQ)%ID)
         END SUBROUTINE FOCK_SELECTQ
 !       ........................................................................
@@ -1000,6 +1012,8 @@ END MODULE FOCK_MODULE
         ALLOCATE(QS(IQ)%EIGR(NG,NATF))
         CALL FOCK_QSHAPES(IQ)
       ENDDO
+!     == GPU BUILD: A DEVICE COMPENSATION MATRIX IS STALE NOW ==============
+      IQCMATF=0
       RETURN
       END
 !
@@ -1089,6 +1103,7 @@ END MODULE FOCK_MODULE
         ENDDO
         IF(ALLOCATED(SPF)) CALL FOCK_QSHAPES(IQ)
       ENDDO
+      IQCMATF=0   ! GPU BUILD: DEVICE COMPENSATION MATRIX STALE (NEW CELL)
       IF(LEN_TRIM(OLDID).GT.0) CALL PLANEWAVE$SELECT(TRIM(OLDID))
                               CALL TRACE$POP()
       RETURN
@@ -1112,6 +1127,7 @@ END MODULE FOCK_MODULE
       REAL(8)   ,INTENT(IN) :: R(3,NAT)
       COMPLEX(8),PARAMETER  :: CI=(0.D0,1.D0)
       INTEGER(4)            :: IAT,IQ,IG
+      INTEGER(4)            :: ISA,IKA
       REAL(8)               :: RBINV(3,3)
 !     **************************************************************************
       IF(.NOT.TINI) THEN
@@ -1140,6 +1156,10 @@ END MODULE FOCK_MODULE
           ENDDO
         ENDDO
       ENDDO
+!     == GPU BUILD: THE DEVICE COMPENSATION MATRIX USED THE OLD POSITIONS ===
+      IQCMATF=0
+!     == GPU BUILD: THE DEVICE COPY OF THE SNAPSHOT IS OUTDATED ==============
+      CALL FOCK_PHIRSTALE()
       IF(NDIM.NE.1.AND.(NDIM.NE.2.OR.NSPIN.NE.1)) THEN
         CALL ERROR$MSG('UNSUPPORTED SPIN SETTING')
         CALL ERROR$I4VAL('NDIM',NDIM)
@@ -1167,7 +1187,14 @@ END MODULE FOCK_MODULE
         ALLOCATE(CPROJ(NPROD,NOCCXF,NSPINF))
         ALLOCATE(IQOCC(NOCCXF,NSPINF))
 !       == ACE STORAGE IS SIZED WITH NSPINF ====================================
-        IF(ALLOCATED(ACES)) DEALLOCATE(ACES)
+        IF(ALLOCATED(ACES)) THEN
+          DO ISA=1,SIZE(ACES,2)
+            DO IKA=1,SIZE(ACES,1)
+              CALL FOCK_DROPACE(ACES(IKA,ISA))
+            ENDDO
+          ENDDO
+          DEALLOCATE(ACES)
+        END IF
         ALLOCATE(ACES(NKSETF,NSPINF))
       END IF
       NOCC(:)=0
@@ -1218,6 +1245,7 @@ END MODULE FOCK_MODULE
         CALL ERROR$MSG('FOCK OBJECT NOT INITIALIZED')
         CALL ERROR$STOP('FOCK$SNAPSHOT')
       END IF
+      CALL FOCK_PHIRSTALE()
       IF(ISPIN.LT.1.OR.ISPIN.GT.NSPINF) THEN
         CALL ERROR$MSG('SPIN INDEX OUT OF RANGE')
         CALL ERROR$I4VAL('ISPIN',ISPIN)
@@ -1592,6 +1620,7 @@ END MODULE FOCK_MODULE
       IF(.NOT.TON) RETURN
       CALL MPE$QUERY('KX',NTX,ITX)
       IF(NTX.EQ.1) RETURN
+      CALL FOCK_PHIRSTALE()
                               CALL TRACE$PUSH('FOCK$SNAPSHOTGATHER')
                               CALL TIMING$CLOCKON('FOCK$SNAPSHOTGATHER')
       ALLOCATE(NOF(NTX))
@@ -1716,6 +1745,12 @@ END MODULE FOCK_MODULE
       CHARACTER(16)          :: CENV
       INTEGER(4)             :: NFILO,MLAST
       REAL(8)                :: SMULT
+!     == GPU BUILD: PAIR BLOCKS ON THE DEVICE (FOCK_DEVPAIROK) ==================
+      LOGICAL(4)             :: TDEVF
+      LOGICAL(4),EXTERNAL    :: FOCK_DEVPAIROK,FOCK_CMATON
+      COMPLEX(8),ALLOCATABLE :: RHORD(:),RHOGD(:),VGLD(:)  ! DEVICE BUFFERS
+      INTEGER(4)             :: IAF(NBLK),IBF(NBLK),IG0F(3,NBLK)
+      REAL(8)                :: EPD,SVD,SKD(6)
 !     **************************************************************************
       FORCE(:,:)=0.D0
       STRESS(:,:)=0.D0
@@ -1744,6 +1779,14 @@ END MODULE FOCK_MODULE
       ALLOCATE(GIJ(6,NGLQX),DVK(NGLQX),GABS(NGLQX))
       ALLOCATE(MB(NBLK),G0B(3,NBLK),LAMB(NBLK))
       IF(TSTRESS) ALLOCATE(SYLM(NGLQX,LMXCX,6))
+      TDEVF=FOCK_DEVPAIROK()
+      IF(TDEVF) THEN
+        CALL FOCK_PHIRDEV()
+        ALLOCATE(RHORD(NRLF*NBLK),RHOGD(NGLQX*NBLK),VGLD(NGLQX*NBLK))
+        CALL GPU$CREATEC8(SIZE(RHORD),RHORD)
+        CALL GPU$CREATEC8(SIZE(RHOGD),RHOGD)
+        CALL GPU$CREATEC8(SIZE(VGLD),VGLD)
+      END IF
       EPAIR=0.D0
       SKER(:)=0.D0
       SSHP(:)=0.D0
@@ -1771,6 +1814,14 @@ END MODULE FOCK_MODULE
           END IF
         ENDDO
         Z(:,:,:)=(0.D0,0.D0)
+        IF(TDEVF) THEN
+!         == Z IS ACCUMULATED ON THE DEVICE AND COPIED BACK AFTER THE PAIRS ==
+          IF(.NOT.FOCK_CMATON()) THEN
+            CALL ERROR$MSG('DEVICE COMPENSATION MATRIX REFUSED')
+            CALL ERROR$STOP('FOCK$FORCE')
+          END IF
+          CALL GPU$KEEPC8(SIZE(Z),Z)
+        END IF
         DO ISPIN=1,NSPINF
           DO N=1,NOCC(ISPIN)
             IF(MOD(N-1,NTX).NE.ITX-1) CYCLE
@@ -1807,6 +1858,10 @@ END MODULE FOCK_MODULE
           ENDDO
         ENDDO
 !
+        IF(TDEVF) THEN
+          CALL GPU$TOHOSTC8(SIZE(Z),Z)
+          CALL GPU$DROPC8(SIZE(Z),Z)
+        END IF
 !       == FORCES AND SHAPE STRESS FROM Z OF THIS SET ===========================
         IF(TSTRESS) CALL WAVES_STRAINEDYLM(NGLF,LMXCX,QS(IQ)%GVEC,YLMGF &
      &                                    ,SYLM(1:NGLF,:,:))
@@ -1893,6 +1948,12 @@ END MODULE FOCK_MODULE
       END IF
       DEALLOCATE(Z,RHOR,RHOG,VGL,QL,EG0,AUX,GIJ,DVK,GABS,MB,G0B,LAMB)
       IF(TSTRESS) DEALLOCATE(SYLM)
+      IF(TDEVF) THEN
+        CALL GPU$DROPC8(SIZE(RHORD),RHORD)
+        CALL GPU$DROPC8(SIZE(RHOGD),RHOGD)
+        CALL GPU$DROPC8(SIZE(VGLD),VGLD)
+        DEALLOCATE(RHORD,RHOGD,VGLD)
+      END IF
                               CALL TIMING$CLOCKOFF('FOCK$FORCE')
                               CALL TRACE$POP()
       RETURN
@@ -1903,6 +1964,10 @@ END MODULE FOCK_MODULE
 !       == STRESS AND ACCUMULATION OF Z                                       ==
         INTEGER(4) :: KK,IG1,IS1,I1
         REAL(8)    :: RHO2,CL
+        IF(TDEVF) THEN
+          CALL PAIRBLOCKDEV()
+          RETURN
+        END IF
         DO KK=1,NB1
           RHOR(:,KK)=CONJG(PHIR(1:NRLF,MB(KK),ISPIN))*PHIR(1:NRLF,N,ISPIN)
           DO IS1=2,NDIMF
@@ -1940,6 +2005,33 @@ END MODULE FOCK_MODULE
         CALL ZGEMM('N','N',NGLF,LMXCX*NATF,NB1,(1.D0,0.D0),VGL,NGLQX &
      &            ,QL,NBLK,(1.D0,0.D0),Z,NGLQX)
         END SUBROUTINE PAIRBLOCK
+!       ........................................................................
+        SUBROUTINE PAIRBLOCKDEV()
+!       == GPU BUILD: PAIRBLOCK WITH PAIR DENSITIES, FFT, COMPENSATION        ==
+!       == CHARGES, ENERGY/KERNEL-STRESS SUMS AND Z ON THE DEVICE             ==
+        INTEGER(4) :: KK
+        DO KK=1,NB1
+          IAF(KK)=MB(KK)
+          IBF(KK)=N
+          IG0F(:,KK)=NINT(G0B(:,KK))
+        ENDDO
+        CALL GPU$FOCKRHO(NR1F,NR2F,NR3F,NDIMF,NB1,NOCCXF,PHIR(1,1,ISPIN),IAF &
+     &                  ,NOCCXF,PHIR(1,1,ISPIN),IBF,IG0F,RHORD)
+        CALL PLANEWAVE$FFTDEV('RTOG',NB1,NGLF,RHOGD,NRLF,RHORD)
+        CALL FOCK_PAIRQ(NB1,MB(1:NB1),ISPIN,N,QL(1:NB1,:,:))
+        CALL FOCK_ADDQL(NB1,QL(1:NB1,:,:),RHOGD)
+        CALL GPU$FOCKPAIRE(NGLF,NB1,TSTRESS,LAMB,GWEIGHTF,VKER,DVK,GABS,GIJ &
+     &                    ,RHOGD,VGLD,EPD,SVD,SKD)
+        EPAIR=EPAIR+EPD
+        IF(TSTRESS) THEN
+          SV0=SV0+SVD
+          SKER(:)=SKER(:)+SKD(:)
+        END IF
+        NPAIR=NPAIR+NB1
+!       == Z(G,(L,R)) += SUM_K VGL(G,K) QL(K,(L,R)) ============================
+        CALL GPU$ZGEMM('N','N',NGLF,LMXCX*NATF,NB1,(1.D0,0.D0),VGLD,NGLF &
+     &                ,QL,NBLK,(1.D0,0.D0),Z,NGLQX)
+        END SUBROUTINE PAIRBLOCKDEV
       END
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
@@ -2031,10 +2123,24 @@ END MODULE FOCK_MODULE
       COMPLEX(8),INTENT(IN)    :: QL(NV,(LMAXCX+1)**2,NATF)
       COMPLEX(8),INTENT(INOUT) :: RHOG(NGLF,NV)
       COMPLEX(8),ALLOCATABLE   :: AUX(:,:)
+      COMPLEX(8),ALLOCATABLE   :: QALL(:,:)
       COMPLEX(8),PARAMETER     :: CI=(0.D0,1.D0)
       COMPLEX(8)               :: CFAC
       INTEGER(4)               :: IAT,ISP,LMXC,LM,L,K
+      LOGICAL(4),EXTERNAL      :: FOCK_CMATON
 !     **************************************************************************
+!     == GPU BUILD: RHOG += C QL^T/OMEGA ON THE DEVICE (SEE FOCK_ADDCOMP) =====
+      IF(FOCK_CMATON()) THEN
+        ALLOCATE(QALL(NV,NRLMF))
+        DO IAT=1,NATF
+          LMXC=SPF(ISPF(IAT))%LMXC
+          QALL(:,IRLM0F(IAT)+1:IRLM0F(IAT)+LMXC)=QL(:,1:LMXC,IAT)
+        ENDDO
+        CALL GPU$ZGEMM('N','T',NGLF,NV,NRLMF,CMPLX(1.D0/GWEIGHTF,0.D0,KIND=8) &
+     &                ,CMATF,NGLF,QALL,NV,(1.D0,0.D0),RHOG,NGLF)
+        DEALLOCATE(QALL)
+        RETURN
+      END IF
       ALLOCATE(AUX(NGLF,NV))
       DO IAT=1,NATF
         ISP=ISPF(IAT)
@@ -2128,6 +2234,67 @@ END MODULE FOCK_MODULE
       END
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
+      LOGICAL(4) FUNCTION FOCK_CMATON()
+!     **************************************************************************
+!     **  GPU BUILD: .TRUE. IF THE COMPENSATION-CHARGE MATRIX CMATF OF THE    **
+!     **  SELECTED SET IS ON THE DEVICE. BUILDS IT THERE WHEN THE SET OR THE  **
+!     **  POSITIONS CHANGED (GPU$FOCKCMAT). .FALSE. IN CPU BUILDS, FOR SMALL  **
+!     **  PROBLEMS (GPU$USE 'DRES') AND IF IT WOULD TAKE MORE THAN 8 GB.      **
+!     **************************************************************************
+      USE FOCK_MODULE
+      IMPLICIT NONE
+      LOGICAL(4),EXTERNAL    :: GPU$ON,GPU$USE
+      INTEGER(4),ALLOCATABLE :: LMXCAT(:)
+      INTEGER(4)             :: IAT,N
+!     **************************************************************************
+      FOCK_CMATON=.FALSE.
+      IF(.NOT.GPU$ON()) RETURN
+      IF(IQSELF.LE.0.OR.NATF.LE.0.OR.NGLF.LE.0) RETURN
+      ALLOCATE(LMXCAT(NATF))
+      N=0
+      DO IAT=1,NATF
+        LMXCAT(IAT)=SPF(ISPF(IAT))%LMXC
+        N=N+LMXCAT(IAT)
+      ENDDO
+      IF(16.D0*REAL(NGLF,KIND=8)*REAL(N,KIND=8).GT.8.D9.OR. &
+     &   .NOT.GPU$USE('DRES',NGLF,N,0)) THEN
+        DEALLOCATE(LMXCAT)
+        RETURN
+      END IF
+      FOCK_CMATON=.TRUE.
+      IF(IQCMATF.EQ.IQSELF.AND.ALLOCATED(CMATF)) THEN
+        IF(SIZE(CMATF,1).EQ.NGLF.AND.SIZE(CMATF,2).EQ.N) THEN
+          DEALLOCATE(LMXCAT)
+          RETURN
+        END IF
+      END IF
+!     == (RE)BUILD ON THE DEVICE ===============================================
+      IF(ALLOCATED(CMATF)) THEN
+        IF(SIZE(CMATF,1).NE.NGLF.OR.SIZE(CMATF,2).NE.N) THEN
+          CALL GPU$DROPC8(SIZE(CMATF),CMATF)
+          DEALLOCATE(CMATF)
+        END IF
+      END IF
+      IF(.NOT.ALLOCATED(CMATF)) THEN
+        ALLOCATE(CMATF(NGLF,N))
+        CALL GPU$CREATEC8(NGLF*N,CMATF)
+      END IF
+      IF(ALLOCATED(IRLM0F)) DEALLOCATE(IRLM0F)
+      ALLOCATE(IRLM0F(NATF))
+      N=0
+      DO IAT=1,NATF
+        IRLM0F(IAT)=N
+        N=N+LMXCAT(IAT)
+      ENDDO
+      NRLMF=N
+      CALL GPU$FOCKCMAT(NGLF,NATF,SIZE(YLMGF,2),LMAXCX,NSPF,NRLMF,ISPF,LMXCAT &
+     &                 ,IRLM0F,EIGRF,YLMGF,FGQ,CMATF)
+      IQCMATF=IQSELF
+      DEALLOCATE(LMXCAT)
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
       SUBROUTINE FOCK_ADDCOMP(NV,ND,CM,PJ,RHOG)
 !     **************************************************************************
 !     **  ADDS THE COMPENSATION CHARGES OF THE PAIR DENSITIES                 **
@@ -2144,16 +2311,22 @@ END MODULE FOCK_MODULE
       COMPLEX(8),INTENT(IN)    :: PJ(NV,NPROF,ND)    ! <P|PSI_K>
       COMPLEX(8),INTENT(INOUT) :: RHOG(NGLF,NV)
       COMPLEX(8),ALLOCATABLE   :: MJL(:,:),QKL(:,:),AUX(:,:)
+      COMPLEX(8),ALLOCATABLE   :: QALL(:,:)
       COMPLEX(8),PARAMETER     :: CI=(0.D0,1.D0)
       COMPLEX(8)               :: CFAC
       INTEGER(4)               :: IAT,ISP,LMNX,LMXC,I0,I,J,LM,L,K,IS,IC
+      LOGICAL(4)               :: TCM
+      LOGICAL(4),EXTERNAL      :: FOCK_CMATON
 !     **************************************************************************
+!     == GPU BUILD: Q OF ALL ATOMS, THEN RHOG += C Q^T/OMEGA ON THE DEVICE ====
+      TCM=FOCK_CMATON()
+      IF(TCM) ALLOCATE(QALL(NV,NRLMF))
       DO IAT=1,NATF
         ISP=ISPF(IAT)
         LMNX=SPF(ISP)%LMNX
         LMXC=SPF(ISP)%LMXC
         I0=IPRO0F(IAT)
-        ALLOCATE(MJL(LMNX,LMXC),QKL(NV,LMXC),AUX(NGLF,NV))
+        ALLOCATE(MJL(LMNX,LMXC),QKL(NV,LMXC))
         QKL=(0.D0,0.D0)
         DO IS=1,ND
           IC=I0+NPROF*(IS-1)
@@ -2168,6 +2341,12 @@ END MODULE FOCK_MODULE
           ENDDO
           QKL=QKL+MATMUL(PJ(:,I0+1:I0+LMNX,IS),MJL)
         ENDDO
+        IF(TCM) THEN
+          QALL(:,IRLM0F(IAT)+1:IRLM0F(IAT)+LMXC)=QKL
+          DEALLOCATE(MJL,QKL)
+          CYCLE
+        END IF
+        ALLOCATE(AUX(NGLF,NV))
         AUX=(0.D0,0.D0)
         DO LM=1,LMXC
           L=INT(SQRT(REAL(LM-1,KIND=8)+1.D-6))
@@ -2182,6 +2361,11 @@ END MODULE FOCK_MODULE
         ENDDO
         DEALLOCATE(MJL,QKL,AUX)
       ENDDO
+      IF(TCM) THEN
+        CALL GPU$ZGEMM('N','T',NGLF,NV,NRLMF,CMPLX(1.D0/GWEIGHTF,0.D0,KIND=8) &
+     &                ,CMATF,NGLF,QALL,NV,(1.D0,0.D0),RHOG,NGLF)
+        DEALLOCATE(QALL)
+      END IF
       RETURN
       END
 !
@@ -2205,13 +2389,28 @@ END MODULE FOCK_MODULE
       COMPLEX(8),INTENT(IN)    :: WG(NGLF,NV)
       COMPLEX(8),INTENT(INOUT) :: HPROJ(NV,NPROF,ND)
       COMPLEX(8),ALLOCATABLE   :: X(:,:,:),AUX(:)
+      COMPLEX(8),ALLOCATABLE   :: XT(:,:)
       COMPLEX(8),PARAMETER     :: CI=(0.D0,1.D0)
       INTEGER(4)               :: IAT,ISP,LMNX,LMXC,I0,I,J,LM,L,K,LMXCX,IS,IC
+      LOGICAL(4),EXTERNAL      :: FOCK_CMATON
 !     **************************************************************************
       LMXCX=(LMAXCX+1)**2
       ALLOCATE(X(NV,LMXCX,NATF))
       ALLOCATE(AUX(NGLF))
       X=(0.D0,0.D0)
+      IF(FOCK_CMATON()) THEN
+!       == GPU BUILD: X^T = C^H W ON THE DEVICE ((+I)^L EXP(+IKR) Y_L F_L) ==
+        ALLOCATE(XT(NRLMF,NV))
+        CALL GPU$ZGEMM('C','N',NRLMF,NV,NGLF,(1.D0,0.D0),CMATF,NGLF &
+     &                ,WG,NGLF,(0.D0,0.D0),XT,NRLMF)
+        DO IAT=1,NATF
+          LMXC=SPF(ISPF(IAT))%LMXC
+          DO LM=1,LMXC
+            X(:,LM,IAT)=XT(IRLM0F(IAT)+LM,:)
+          ENDDO
+        ENDDO
+        DEALLOCATE(XT)
+      ELSE
       DO IAT=1,NATF
         ISP=ISPF(IAT)
         LMXC=SPF(ISP)%LMXC
@@ -2223,6 +2422,7 @@ END MODULE FOCK_MODULE
           ENDDO
         ENDDO
       ENDDO
+      END IF
       CALL MPE$COMBINE('K','+',X)
       DO IAT=1,NATF
         ISP=ISPF(IAT)
@@ -2319,6 +2519,411 @@ END MODULE FOCK_MODULE
       DEALLOCATE(RHOG)
       DEALLOCATE(PJ)
                               CALL TIMING$CLOCKOFF('FOCK$ENERGY')
+                              CALL TRACE$POP()
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE FOCK_PHIRSTALE()
+!     **************************************************************************
+!     **  GPU BUILD: DROPS THE DEVICE COPY OF THE SNAPSHOT PHIR, IF ANY. CALLED**
+!     **  BEFORE PHIR CHANGES OR IS DEALLOCATED.                              **
+!     **************************************************************************
+      USE FOCK_MODULE
+      IMPLICIT NONE
+!     **************************************************************************
+      IF(.NOT.TPHIRDEV) RETURN
+      IF(ALLOCATED(PHIR)) CALL GPU$DROPC8(SIZE(PHIR),PHIR)
+      TPHIRDEV=.FALSE.
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE FOCK_PHIRDEV()
+!     **************************************************************************
+!     **  GPU BUILD: PUTS THE SNAPSHOT PHIR ON THE DEVICE UNLESS IT IS THERE  **
+!     **  ALREADY. IT STAYS UNTIL THE NEXT SNAPSHOT (FOCK_PHIRSTALE).         **
+!     **************************************************************************
+      USE FOCK_MODULE
+      IMPLICIT NONE
+!     **************************************************************************
+      IF(TPHIRDEV) RETURN
+      CALL GPU$KEEPC8(SIZE(PHIR),PHIR)
+      TPHIRDEV=.TRUE.
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      LOGICAL(4) FUNCTION FOCK_DEVPAIROK()
+!     **************************************************************************
+!     **  GPU BUILD: .TRUE. IF THE PAIR LOOPS (FOCK_APPLYEXACTDEV, FOCK$FORCE)**
+!     **  CAN RUN ON THE DEVICE: ONE TASK HOLDS THE WHOLE FOCK GRID, THE      **
+!     **  SNAPSHOT FITS (8 GB), AND THE COMPENSATION MATRIX OF EVERY SET IS   **
+!     **  ACCEPTED BY FOCK_CMATON (SAME TESTS). .FALSE. IN CPU BUILDS.        **
+!     **************************************************************************
+      USE FOCK_MODULE
+      IMPLICIT NONE
+      LOGICAL(4),EXTERNAL :: GPU$ON,GPU$USE
+      INTEGER(4)          :: IQ,IAT,N
+!     **************************************************************************
+      FOCK_DEVPAIROK=.FALSE.
+      IF(.NOT.GPU$ON()) RETURN
+      IF(.NOT.ALLOCATED(PHIR)) RETURN
+      IF(NR1LF.NE.NR1F.OR.NRLF.NE.NR1F*NR2F*NR3F) RETURN
+      IF(16.D0*REAL(SIZE(PHIR),KIND=8).GT.8.D9) RETURN
+      IF(NATF.LE.0) RETURN
+      N=0
+      DO IAT=1,NATF
+        N=N+SPF(ISPF(IAT))%LMXC
+      ENDDO
+      DO IQ=1,NQF
+        IF(QS(IQ)%NGL.LE.0) RETURN
+        IF(16.D0*REAL(QS(IQ)%NGL,KIND=8)*REAL(N,KIND=8).GT.8.D9) RETURN
+        IF(.NOT.GPU$USE('DRES',QS(IQ)%NGL,N,0)) RETURN
+      ENDDO
+      FOCK_DEVPAIROK=.TRUE.
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE FOCK_APPLYEXACTX(TDEV,GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ &
+     &                           ,HPSI,HPROJ)
+!     **************************************************************************
+!     **  THE EXACT OPERATOR (FOCK_APPLYEXACT). GPU BUILD: THE PAIR LOOP RUNS **
+!     **  ON THE DEVICE WHEN FOCK_DEVPAIROK ALLOWS IT (FOCK_APPLYEXACTDEV).   **
+!     **  TDEV: PSI AND HPSI ARE VALID ON THE DEVICE, ELSE ON THE HOST. IN    **
+!     **  CPU BUILDS THIS IS FOCK_APPLYEXACT.                                 **
+!     **************************************************************************
+      USE FOCK_MODULE
+      IMPLICIT NONE
+      LOGICAL(4)  ,INTENT(IN)    :: TDEV
+      CHARACTER(*),INTENT(IN)    :: GSETID
+      INTEGER(4)  ,INTENT(IN)    :: ISPIN
+      INTEGER(4)  ,INTENT(IN)    :: NGL
+      INTEGER(4)  ,INTENT(IN)    :: NDIM
+      INTEGER(4)  ,INTENT(IN)    :: NBH
+      INTEGER(4)  ,INTENT(IN)    :: NPRO
+      COMPLEX(8)  ,INTENT(IN)    :: PSI(NGL,NDIM,NBH)
+      COMPLEX(8)  ,INTENT(IN)    :: PROJ(NDIM,NBH,NPRO)
+      COMPLEX(8)  ,INTENT(INOUT) :: HPSI(NGL,NDIM,NBH)
+      COMPLEX(8)  ,INTENT(INOUT) :: HPROJ(NDIM,NBH,NPRO)
+      COMPLEX(8)  ,ALLOCATABLE   :: PSID(:,:,:),HPSID(:,:,:)
+      LOGICAL(4)  ,EXTERNAL      :: FOCK_DEVPAIROK,PLANEWAVE$DEVFFTOK
+      LOGICAL(4)                 :: TOK
+!     **************************************************************************
+      TOK=FOCK_DEVPAIROK()
+      IF(TOK) THEN
+        CALL PLANEWAVE$SELECT(GSETID)
+        TOK=PLANEWAVE$DEVFFTOK()
+      END IF
+      IF(.NOT.TOK) THEN
+        IF(TDEV) THEN
+          CALL GPU$TOHOSTC8(NGL*NDIM*NBH,PSI)
+          CALL GPU$TOHOSTC8(NGL*NDIM*NBH,HPSI)
+        END IF
+        CALL FOCK_APPLYEXACT(GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ,HPSI,HPROJ)
+        IF(TDEV) CALL GPU$TODEVC8(NGL*NDIM*NBH,HPSI)
+        RETURN
+      END IF
+      IF(TDEV) THEN
+        CALL FOCK_APPLYEXACTDEV(GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ,HPSI,HPROJ)
+        RETURN
+      END IF
+!     == HOST DATA: PRIVATE DEVICE COPIES (PSI OR HPSI MAY BE KEPT ON THE     ==
+!     == DEVICE ELSEWHERE WITH OLDER VALUES, SO THEY ARE NOT USED DIRECTLY)   ==
+      ALLOCATE(PSID(NGL,NDIM,NBH),HPSID(NGL,NDIM,NBH))
+      PSID=PSI
+      HPSID=(0.D0,0.D0)
+      CALL GPU$KEEPC8(NGL*NDIM*NBH,PSID)
+      CALL GPU$KEEPC8(NGL*NDIM*NBH,HPSID)
+      CALL FOCK_APPLYEXACTDEV(GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSID,PROJ,HPSID,HPROJ)
+      CALL GPU$TOHOSTC8(NGL*NDIM*NBH,HPSID)
+      CALL GPU$DROPC8(NGL*NDIM*NBH,PSID)
+      CALL GPU$DROPC8(NGL*NDIM*NBH,HPSID)
+      HPSI=HPSI+HPSID
+      DEALLOCATE(PSID,HPSID)
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE FOCK_ADDCOMPG(NV,ND,NM,CMS,PJ,RHOG)
+!     **************************************************************************
+!     **  GPU BUILD: FOCK_ADDCOMP FOR NM OCCUPIED ORBITALS AT ONCE. COLUMN    **
+!     **  (J-1)*NV+K OF RHOG IS THE PAIR DENSITY OF ORBITAL J (PROJECTIONS    **
+!     **  CMS(:,J)) AND BAND K. ONE PRODUCT RHOG += C Q^T/OMEGA WITH THE      **
+!     **  DEVICE MATRIX CMATF (FOCK_CMATON MUST BE TRUE).                     **
+!     **************************************************************************
+      USE FOCK_MODULE
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)    :: NV
+      INTEGER(4),INTENT(IN)    :: ND
+      INTEGER(4),INTENT(IN)    :: NM
+      COMPLEX(8),INTENT(IN)    :: CMS(NPROF*ND,NM)    ! <P|PHI_M>
+      COMPLEX(8),INTENT(IN)    :: PJ(NV,NPROF,ND)     ! <P|PSI_K>
+      COMPLEX(8),INTENT(INOUT) :: RHOG(NGLF,NV*NM)
+      COMPLEX(8),ALLOCATABLE   :: MJL(:,:),QKL(:,:),QALL(:,:)
+      INTEGER(4)               :: IAT,ISP,LMNX,LMXC,I0,I,J,LM,IS,IC,JM
+!     **************************************************************************
+      ALLOCATE(QALL(NV*NM,NRLMF))
+      DO JM=1,NM
+        DO IAT=1,NATF
+          ISP=ISPF(IAT)
+          LMNX=SPF(ISP)%LMNX
+          LMXC=SPF(ISP)%LMXC
+          I0=IPRO0F(IAT)
+          ALLOCATE(MJL(LMNX,LMXC),QKL(NV,LMXC))
+          QKL=(0.D0,0.D0)
+          DO IS=1,ND
+            IC=I0+NPROF*(IS-1)
+            MJL=(0.D0,0.D0)
+            DO LM=1,LMXC
+              DO J=1,LMNX
+                DO I=1,LMNX
+                  MJL(J,LM)=MJL(J,LM)+CONJG(CMS(IC+I,JM))*SPF(ISP)%T(I,J,LM)
+                ENDDO
+              ENDDO
+            ENDDO
+            QKL=QKL+MATMUL(PJ(:,I0+1:I0+LMNX,IS),MJL)
+          ENDDO
+          QALL((JM-1)*NV+1:JM*NV,IRLM0F(IAT)+1:IRLM0F(IAT)+LMXC)=QKL
+          DEALLOCATE(MJL,QKL)
+        ENDDO
+      ENDDO
+      CALL GPU$ZGEMM('N','T',NGLF,NV*NM,NRLMF,CMPLX(1.D0/GWEIGHTF,0.D0,KIND=8) &
+     &              ,CMATF,NGLF,QALL,NV*NM,(1.D0,0.D0),RHOG,NGLF)
+      DEALLOCATE(QALL)
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE FOCK_COMPPROJG(NV,ND,NM,CMS,WG,HPROJ)
+!     **************************************************************************
+!     **  GPU BUILD: FOCK_COMPPROJ FOR NM OCCUPIED ORBITALS AT ONCE (COLUMNS  **
+!     **  AS IN FOCK_ADDCOMPG). CMS(:,J) ALREADY CARRIES THE WEIGHT OF        **
+!     **  ORBITAL J. X^T = C^H W IS ONE PRODUCT ON THE DEVICE, THE SUM OVER J **
+!     **  GOES INTO HPROJ ON THE HOST.                                        **
+!     **************************************************************************
+      USE MPE_MODULE
+      USE FOCK_MODULE
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)    :: NV
+      INTEGER(4),INTENT(IN)    :: ND
+      INTEGER(4),INTENT(IN)    :: NM
+      COMPLEX(8),INTENT(IN)    :: CMS(NPROF*ND,NM)
+      COMPLEX(8),INTENT(IN)    :: WG(NGLF,NV*NM)
+      COMPLEX(8),INTENT(INOUT) :: HPROJ(NV,NPROF,ND)
+      COMPLEX(8),ALLOCATABLE   :: X(:,:,:),XT(:,:)
+      INTEGER(4)               :: IAT,ISP,LMNX,LMXC,I0,I,J,LM,K,LMXCX,IS,IC,JM
+!     **************************************************************************
+      LMXCX=(LMAXCX+1)**2
+      ALLOCATE(X(NV*NM,LMXCX,NATF))
+      X=(0.D0,0.D0)
+      ALLOCATE(XT(NRLMF,NV*NM))
+      CALL GPU$ZGEMM('C','N',NRLMF,NV*NM,NGLF,(1.D0,0.D0),CMATF,NGLF &
+     &              ,WG,NGLF,(0.D0,0.D0),XT,NRLMF)
+      DO IAT=1,NATF
+        LMXC=SPF(ISPF(IAT))%LMXC
+        DO LM=1,LMXC
+          X(:,LM,IAT)=XT(IRLM0F(IAT)+LM,:)
+        ENDDO
+      ENDDO
+      DEALLOCATE(XT)
+      CALL MPE$COMBINE('K','+',X)
+      DO JM=1,NM
+        DO IAT=1,NATF
+          ISP=ISPF(IAT)
+          LMNX=SPF(ISP)%LMNX
+          LMXC=SPF(ISP)%LMXC
+          I0=IPRO0F(IAT)
+          DO IS=1,ND
+            IC=I0+NPROF*(IS-1)
+            DO LM=1,LMXC
+              DO J=1,LMNX
+                DO I=1,LMNX
+                  IF(SPF(ISP)%T(I,J,LM).EQ.0.D0) CYCLE
+                  DO K=1,NV
+                    HPROJ(K,I0+J,IS)=HPROJ(K,I0+J,IS) &
+     &                  +CMS(IC+I,JM)*SPF(ISP)%T(I,J,LM)*X((JM-1)*NV+K,LM,IAT)
+                  ENDDO
+                ENDDO
+              ENDDO
+            ENDDO
+          ENDDO
+        ENDDO
+      ENDDO
+      DEALLOCATE(X)
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE FOCK_APPLYEXACTDEV(GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ &
+     &                             ,HPSI,HPROJ)
+!     **************************************************************************
+!     **  GPU BUILD: FOCK_APPLYEXACT WITH THE WHOLE PAIR LOOP ON THE DEVICE.  **
+!     **  PSI AND HPSI ARE ON THE DEVICE (VALID THERE), THE SNAPSHOT PHIR IS  **
+!     **  KEPT THERE (FOCK_PHIRDEV), THE FFTS RUN IN PLACE                    **
+!     **  (PLANEWAVE$FFTDEV) AND THE COMPENSATION CHARGES ARE PRODUCTS WITH   **
+!     **  THE DEVICE MATRIX CMATF. ONLY THE PROJECTIONS (NB X NPRO) AND THE   **
+!     **  MULTIPOLES (NB X SUM LMXC) CROSS TO THE HOST. SAME OPERATIONS AS    **
+!     **  FOCK_APPLYEXACT, THE PHASE EXP(I G0 R) IS EVALUATED DIRECTLY.       **
+!     **************************************************************************
+      USE FOCK_MODULE
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN)    :: GSETID
+      INTEGER(4)  ,INTENT(IN)    :: ISPIN
+      INTEGER(4)  ,INTENT(IN)    :: NGL
+      INTEGER(4)  ,INTENT(IN)    :: NDIM
+      INTEGER(4)  ,INTENT(IN)    :: NBH
+      INTEGER(4)  ,INTENT(IN)    :: NPRO
+      COMPLEX(8)  ,INTENT(IN)    :: PSI(NGL,NDIM,NBH)
+      COMPLEX(8)  ,INTENT(IN)    :: PROJ(NDIM,NBH,NPRO)
+      COMPLEX(8)  ,INTENT(INOUT) :: HPSI(NGL,NDIM,NBH)
+      COMPLEX(8)  ,INTENT(INOUT) :: HPROJ(NDIM,NBH,NPRO)
+      COMPLEX(8)  ,ALLOCATABLE   :: PSIR(:)   ! (NRLD,NBLK)  DEVICE
+      COMPLEX(8)  ,ALLOCATABLE   :: ACC(:)    ! (NRLD,NBLK)  DEVICE
+      COMPLEX(8)  ,ALLOCATABLE   :: RHOR(:)   ! (NRLF,NBLK)  DEVICE
+      COMPLEX(8)  ,ALLOCATABLE   :: RHOG(:)   ! (NGLF,NBLK)  DEVICE
+      COMPLEX(8)  ,ALLOCATABLE   :: FG(:)     ! (NGL,NBLK)   DEVICE
+      COMPLEX(8)  ,ALLOCATABLE   :: FRS(:)    ! (NRLF,NBLK)  DEVICE
+      COMPLEX(8)  ,ALLOCATABLE   :: HPJ(:,:,:)
+      COMPLEX(8)  ,ALLOCATABLE   :: PJB(:,:,:)
+      INTEGER(4)  ,ALLOCATABLE   :: IQOFM(:)
+      REAL(8)     ,ALLOCATABLE   :: G0OFM(:,:)
+      INTEGER(4)  ,PARAMETER     :: MGX0=4    ! OCCUPIED ORBITALS PER PRODUCT
+      INTEGER(4)  ,ALLOCATABLE   :: IA(:),IB(:),IG0(:,:)
+      INTEGER(4)                 :: IMG(MGX0),IG0M(3,MGX0)
+      REAL(8)                    :: WMG(MGX0)
+      COMPLEX(8)  ,ALLOCATABLE   :: CMS(:,:)
+      INTEGER(4)                 :: IB0,NB1,K,M,NGLQX,IQ,I,IS,MGX,NMG,J,NC
+      REAL(8)                    :: XK(3),D(3),XQ(3),SVAR
+      LOGICAL(4)  ,EXTERNAL      :: FOCK_CMATON
+!     **************************************************************************
+      IF(.NOT.TON) RETURN
+      IF(ISPIN.GT.NSPINF) RETURN
+      IF(NOCC(ISPIN).EQ.0) RETURN
+      IF(NPRO.NE.NPROF.OR.NDIM.NE.NDIMF) THEN
+        CALL ERROR$MSG('INCONSISTENT NUMBER OF PROJECTORS OR SPINOR COMPONENTS')
+        CALL ERROR$I4VAL('NPRO',NPRO)
+        CALL ERROR$I4VAL('NDIM',NDIM)
+        CALL ERROR$STOP('FOCK_APPLYEXACTDEV')
+      END IF
+                              CALL TRACE$PUSH('FOCK_APPLYEXACTDEV')
+                              CALL TIMING$CLOCKON('FOCK_APPLYEXACT')
+      CALL PLANEWAVE$SELECT(GSETID)
+      CALL PLANEWAVE$GETR8A('XK',3,XK)
+!     == SET Q AND FOLDING VECTOR G0 FOR EVERY OCCUPIED ORBITAL ===============
+      ALLOCATE(IQOFM(NOCC(ISPIN)),G0OFM(3,NOCC(ISPIN)))
+      DO M=1,NOCC(ISPIN)
+        D=XK-XQFULL(:,IQOCC(M,ISPIN))
+        XQ=MODULO(D,1.D0)
+        DO I=1,3
+          IF(ABS(XQ(I)-1.D0).LT.1.D-8) XQ(I)=0.D0
+        ENDDO
+        G0OFM(:,M)=ANINT(D-XQ)
+        IQOFM(M)=0
+        DO IQ=1,NQF
+          D=XQ-QS(IQ)%XQ
+          IF(MAXVAL(ABS(D-ANINT(D))).LT.1.D-8) THEN
+            IQOFM(M)=IQ
+            G0OFM(:,M)=G0OFM(:,M)+ANINT(D)
+            EXIT
+          END IF
+        ENDDO
+        IF(IQOFM(M).EQ.0) THEN
+          CALL ERROR$MSG('NO PAIR-DENSITY SET FOR K-Q')
+          CALL ERROR$STOP('FOCK_APPLYEXACTDEV')
+        END IF
+      ENDDO
+      CALL FOCK_PHIRDEV()
+      NGLQX=MAXVAL(QS(:)%NGL)
+!     == UP TO MGX0 OCCUPIED ORBITALS OF ONE SET SHARE EACH FFT BATCH AND   ==
+!     == EACH COMPENSATION-CHARGE PRODUCT (16 COLUMNS ARE TOO FEW FOR THE   ==
+!     == LONG PRODUCTS OVER G). FEWER IF THE BUFFERS WOULD PASS 2 GB.       ==
+      SVAR=16.D0*REAL(NRLF+NGLQX,KIND=8)*REAL(NBLK,KIND=8)
+      MGX=MAX(1,MIN(MGX0,INT(2.D9/SVAR)))
+      ALLOCATE(IA(NBLK*MGX),IB(NBLK*MGX),IG0(3,NBLK*MGX))
+      ALLOCATE(CMS(NPROD,MGX))
+      ALLOCATE(PSIR(NRLD*NBLK),ACC(NRLD*NBLK),RHOR(NRLF*NBLK*MGX))
+      ALLOCATE(RHOG(NGLQX*NBLK*MGX),FG(NGL*NBLK),FRS(NRLF*NBLK))
+      CALL GPU$CREATEC8(SIZE(PSIR),PSIR)
+      CALL GPU$CREATEC8(SIZE(ACC),ACC)
+      CALL GPU$CREATEC8(SIZE(RHOR),RHOR)
+      CALL GPU$CREATEC8(SIZE(RHOG),RHOG)
+      CALL GPU$CREATEC8(SIZE(FG),FG)
+      CALL GPU$CREATEC8(SIZE(FRS),FRS)
+      ALLOCATE(HPJ(NBLK,NPROF,NDIM))
+      ALLOCATE(PJB(NBLK,NPROF,NDIM))
+      DO IB0=1,NBH,NBLK
+        NB1=MIN(NBLK,NBH-IB0+1)
+        CALL PLANEWAVE$SELECT(GSETID)
+        DO IS=1,NDIM
+          CALL GPU$FOCKGATHER(NGL,NDIM,NBH,IS,IB0,NB1,PSI,FG)
+          CALL PLANEWAVE$FFTDEV('GTOR',NB1,NGL,FG,NRLF,FRS)
+          CALL GPU$FOCKCOMP(.TRUE.,NRLF,NDIM,NB1,IS,FRS,PSIR)
+          PJB(1:NB1,:,IS)=PROJ(IS,IB0:IB0+NB1-1,:)
+        ENDDO
+        CALL GPU$ZEROC8(NRLD*NB1,ACC)
+        HPJ(1:NB1,:,:)=(0.D0,0.D0)
+        M=1
+        DO WHILE(M.LE.NOCC(ISPIN))
+!         == NMG CONSECUTIVE OCCUPIED ORBITALS OF THE SAME SET ===============
+          IQ=IQOFM(M)
+          NMG=1
+          DO WHILE(NMG.LT.MGX)
+            IF(M+NMG.GT.NOCC(ISPIN)) EXIT
+            IF(IQOFM(M+NMG).NE.IQ) EXIT
+            NMG=NMG+1
+          ENDDO
+          NC=NB1*NMG
+          DO J=1,NMG
+            IMG(J)=M+J-1
+            WMG(J)=-AEXX*WOCC(M+J-1,ISPIN)
+            IG0M(:,J)=NINT(G0OFM(:,M+J-1))
+            CMS(:,J)=WMG(J)*CPROJ(:,M+J-1,ISPIN)
+            DO K=1,NB1
+              IA((J-1)*NB1+K)=M+J-1
+              IB((J-1)*NB1+K)=K
+              IG0(:,(J-1)*NB1+K)=IG0M(:,J)
+            ENDDO
+          ENDDO
+          CALL GPU$FOCKRHO(NR1F,NR2F,NR3F,NDIM,NC,NOCCXF,PHIR(1,1,ISPIN),IA &
+     &                    ,NB1,PSIR,IB,IG0,RHOR)
+!         == PAIR DENSITY WITH COMPENSATION CHARGES -> POTENTIAL W(Q+G) =======
+          CALL FOCK_SELECTQ(IQ)
+          IF(.NOT.FOCK_CMATON()) THEN
+            CALL ERROR$MSG('DEVICE COMPENSATION MATRIX REFUSED')
+            CALL ERROR$STOP('FOCK_APPLYEXACTDEV')
+          END IF
+          CALL PLANEWAVE$FFTDEV('RTOG',NC,NGLF,RHOG,NRLF,RHOR)
+          CALL FOCK_ADDCOMPG(NB1,NDIM,NMG,CPROJ(:,M:M+NMG-1,ISPIN),PJB(1:NB1,:,:) &
+     &                      ,RHOG)
+          CALL GPU$FOCKVKER(NGLF,NC,VKER,RHOG)
+!         == PROJECTOR PART (FROM THE COMPENSATION CHARGES) ====================
+          CALL FOCK_COMPPROJG(NB1,NDIM,NMG,CMS,RHOG,HPJ(1:NB1,:,:))
+!         == PLANE-WAVE PART ===================================================
+          CALL PLANEWAVE$FFTDEV('GTOR',NC,NGLF,RHOG,NRLF,RHOR)
+          CALL GPU$FOCKACCG(NR1F,NR2F,NR3F,NDIM,NB1,NMG,WMG,NOCCXF,PHIR(1,1,ISPIN) &
+     &                     ,IMG,IG0M,RHOR,ACC)
+          M=M+NMG
+        ENDDO
+        CALL PLANEWAVE$SELECT(GSETID)
+        DO IS=1,NDIM
+          CALL GPU$FOCKCOMP(.FALSE.,NRLF,NDIM,NB1,IS,FRS,ACC)
+          CALL PLANEWAVE$FFTDEV('RTOG',NB1,NGL,FG,NRLF,FRS)
+          CALL GPU$FOCKSCATTER(NGL,NDIM,NBH,IS,IB0,NB1,FG,HPSI)
+          HPROJ(IS,IB0:IB0+NB1-1,:)=HPROJ(IS,IB0:IB0+NB1-1,:)+HPJ(1:NB1,:,IS)
+        ENDDO
+      ENDDO
+      CALL GPU$DROPC8(SIZE(PSIR),PSIR)
+      CALL GPU$DROPC8(SIZE(ACC),ACC)
+      CALL GPU$DROPC8(SIZE(RHOR),RHOR)
+      CALL GPU$DROPC8(SIZE(RHOG),RHOG)
+      CALL GPU$DROPC8(SIZE(FG),FG)
+      CALL GPU$DROPC8(SIZE(FRS),FRS)
+      DEALLOCATE(PSIR,ACC,RHOR,RHOG,FG,FRS,HPJ,PJB,IQOFM,G0OFM)
+      DEALLOCATE(IA,IB,IG0,CMS)
+      CALL PLANEWAVE$SELECT(GSETID)
+                              CALL TIMING$CLOCKOFF('FOCK_APPLYEXACT')
                               CALL TRACE$POP()
       RETURN
       END
@@ -2484,7 +3089,62 @@ END MODULE FOCK_MODULE
       END
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE FOCK_DROPACE(ACE)
+!     **************************************************************************
+!     **  GPU BUILD: RELEASES THE DEVICE COPY OF THE ACE PLANE-WAVE VECTORS   **
+!     **  (KEPT BY FOCK$APPLY) BEFORE THEY ARE FREED OR REBUILT. NO-OP IN CPU **
+!     **  BUILDS AND WHEN THERE IS NO DEVICE COPY.                            **
+!     **************************************************************************
+      USE FOCK_MODULE, ONLY : FOCKACE_TYPE
+      IMPLICIT NONE
+      TYPE(FOCKACE_TYPE),INTENT(INOUT) :: ACE
+!     **************************************************************************
+      IF(.NOT.ALLOCATED(ACE%XIG)) RETURN
+      CALL GPU$DROPC8(SIZE(ACE%XIG),ACE%XIG)
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
       SUBROUTINE FOCK$APPLY(GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ,HPSI,HPROJ)
+!     **************************************************************************
+!     **  V_X PSI WITH PSI AND HPSI ON THE HOST (SEE FOCK_APPLY1)             **
+!     **************************************************************************
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN)    :: GSETID
+      INTEGER(4)  ,INTENT(IN)    :: ISPIN,NGL,NDIM,NBH,NPRO
+      COMPLEX(8)  ,INTENT(IN)    :: PSI(NGL,NDIM,NBH)
+      COMPLEX(8)  ,INTENT(IN)    :: PROJ(NDIM,NBH,NPRO)
+      COMPLEX(8)  ,INTENT(INOUT) :: HPSI(NGL,NDIM,NBH)
+      COMPLEX(8)  ,INTENT(INOUT) :: HPROJ(NDIM,NBH,NPRO)
+!     **************************************************************************
+      CALL FOCK_APPLY1(.FALSE.,GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ &
+     &                ,HPSI,HPROJ)
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE FOCK$APPLYDEV(GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ,HPSI &
+     &                        ,HPROJ)
+!     **************************************************************************
+!     **  GPU BUILD: V_X PSI WITH PSI AND HPSI ON THE DEVICE (VALID THERE).   **
+!     **  PROJ AND HPROJ ARE ON THE HOST. SEE FOCK_APPLY1.                    **
+!     **************************************************************************
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN)    :: GSETID
+      INTEGER(4)  ,INTENT(IN)    :: ISPIN,NGL,NDIM,NBH,NPRO
+      COMPLEX(8)  ,INTENT(IN)    :: PSI(NGL,NDIM,NBH)
+      COMPLEX(8)  ,INTENT(IN)    :: PROJ(NDIM,NBH,NPRO)
+      COMPLEX(8)  ,INTENT(INOUT) :: HPSI(NGL,NDIM,NBH)
+      COMPLEX(8)  ,INTENT(INOUT) :: HPROJ(NDIM,NBH,NPRO)
+!     **************************************************************************
+      CALL FOCK_APPLY1(.TRUE.,GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ &
+     &                ,HPSI,HPROJ)
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE FOCK_APPLY1(TDEV,GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ,HPSI &
+     &                      ,HPROJ)
 !     **************************************************************************
 !     **  HPSI = HPSI + V_X PSI, HPROJ = HPROJ + PROJECTOR PART (SEE           **
 !     **  FOCK_APPLYEXACT). WITH ACE (DEFAULT, ONCE FOCK$WBUILD RAN FOR THIS   **
@@ -2498,6 +3158,7 @@ END MODULE FOCK_MODULE
       USE MPE_MODULE
       USE FOCK_MODULE
       IMPLICIT NONE
+      LOGICAL(4)  ,INTENT(IN)    :: TDEV  ! PSI,HPSI ON THE DEVICE (GPU BUILD)
       CHARACTER(*),INTENT(IN)    :: GSETID
       INTEGER(4)  ,INTENT(IN)    :: ISPIN
       INTEGER(4)  ,INTENT(IN)    :: NGL
@@ -2511,6 +3172,7 @@ END MODULE FOCK_MODULE
       COMPLEX(8)  ,ALLOCATABLE   :: A(:,:),PT(:,:),HT(:,:)
       INTEGER(4)                 :: N,IK,IS,I
       REAL(8)                    :: GWEIGHT,XK(3)
+      LOGICAL(4)  ,EXTERNAL      :: GPU$PRESENTC8
 !     **************************************************************************
       IF(.NOT.TON) RETURN
       IF(ISPIN.GT.NSPINF) RETURN
@@ -2527,7 +3189,10 @@ END MODULE FOCK_MODULE
         END IF
       END IF
       IF(N.EQ.0) THEN
-        CALL FOCK_APPLYEXACT(GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ,HPSI,HPROJ)
+!       == NO ACE YET (BEFORE THE FIRST FOCK$WBUILD): THE EXACT OPERATOR    ==
+!       == (ON THE DEVICE IF POSSIBLE, ELSE ON HOST COPIES)                 ==
+        CALL FOCK_APPLYEXACTX(TDEV,GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ &
+     &                       ,HPSI,HPROJ)
         RETURN
       END IF
                               CALL TRACE$PUSH('FOCK$APPLY')
@@ -2543,15 +3208,30 @@ END MODULE FOCK_MODULE
         ENDDO
       ENDDO
 !     == A(K,J) = <XI_K|PSI_J> =================================================
-      CALL ZGEMM('C','N',N,NBH,NGL*NDIM,(1.D0,0.D0),ACES(IK,ISPIN)%XIG,NGL*NDIM &
-     &          ,PSI,NGL*NDIM,(0.D0,0.D0),A,N)
+      IF(TDEV) THEN
+!       == GPU BUILD: THE SAME PRODUCTS WITH PSI, HPSI AND XI_PW ON THE     ==
+!       == DEVICE. XI_PW STAYS THERE UNTIL IT IS REBUILT (FOCK_DROPACE).    ==
+!       == ONLY A (N X NBH) MOVES.                                          ==
+        IF(.NOT.GPU$PRESENTC8(NGL*NDIM*N,ACES(IK,ISPIN)%XIG)) &
+     &    CALL GPU$KEEPC8(NGL*NDIM*N,ACES(IK,ISPIN)%XIG)
+        CALL GPU$ZGEMM('C','N',N,NBH,NGL*NDIM,(1.D0,0.D0),ACES(IK,ISPIN)%XIG &
+     &                ,NGL*NDIM,PSI,NGL*NDIM,(0.D0,0.D0),A,N)
+      ELSE
+        CALL ZGEMM('C','N',N,NBH,NGL*NDIM,(1.D0,0.D0),ACES(IK,ISPIN)%XIG,NGL*NDIM &
+     &            ,PSI,NGL*NDIM,(0.D0,0.D0),A,N)
+      END IF
       A=A*GWEIGHT
       CALL MPE$COMBINE('K','+',A)
       CALL ZGEMM('C','N',N,NBH,NPRO*NDIM,(1.D0,0.D0),ACES(IK,ISPIN)%XIP,NPRO*NDIM &
      &          ,PT,NPRO*NDIM,(1.D0,0.D0),A,N)
 !     == HPSI -= XI_PW A, HPROJ -= XI_P A ========================================
-      CALL ZGEMM('N','N',NGL*NDIM,NBH,N,(-1.D0,0.D0),ACES(IK,ISPIN)%XIG,NGL*NDIM &
-     &          ,A,N,(1.D0,0.D0),HPSI,NGL*NDIM)
+      IF(TDEV) THEN
+        CALL GPU$ZGEMM('N','N',NGL*NDIM,NBH,N,(-1.D0,0.D0),ACES(IK,ISPIN)%XIG &
+     &                ,NGL*NDIM,A,N,(1.D0,0.D0),HPSI,NGL*NDIM)
+      ELSE
+        CALL ZGEMM('N','N',NGL*NDIM,NBH,N,(-1.D0,0.D0),ACES(IK,ISPIN)%XIG,NGL*NDIM &
+     &            ,A,N,(1.D0,0.D0),HPSI,NGL*NDIM)
+      END IF
       CALL ZGEMM('N','N',NPRO*NDIM,NBH,N,(-1.D0,0.D0),ACES(IK,ISPIN)%XIP,NPRO*NDIM &
      &          ,A,N,(0.D0,0.D0),HT,NPRO*NDIM)
       DO IS=1,NDIM
@@ -2604,7 +3284,7 @@ END MODULE FOCK_MODULE
       ALLOCATE(WG(NGL,NDIM,NBH),WP(NDIM,NBH,NPRO))
       WG=(0.D0,0.D0)
       WP=(0.D0,0.D0)
-      CALL FOCK_APPLYEXACT(GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ,WG,WP)
+      CALL FOCK_APPLYEXACTX(.FALSE.,GSETID,ISPIN,NGL,NDIM,NBH,NPRO,PSI,PROJ,WG,WP)
 !     == UNPACK INTO NB INDIVIDUAL ORBITALS ====================================
       ALLOCATE(UG(NGL*NDIM,NB),UP(NPRO*NDIM,NB),VG(NGL*NDIM,NB),VP(NPRO*NDIM,NB))
       CALL FOCK_UNPACK(GSETID,TINV,NGL,NDIM,NBH,NB,NPRO,PSI,PROJ,UG,UP)
@@ -2639,6 +3319,7 @@ END MODULE FOCK_MODULE
         CALL ZTRSM('R','L','C','N',NGL*NDIM,NB,(1.D0,0.D0),M,NB,VG,NGL*NDIM)
         CALL ZTRSM('R','L','C','N',NPRO*NDIM,NB,(1.D0,0.D0),M,NB,VP,NPRO*NDIM)
         IK=FOCK_FINDK(XK,NKSETF,XKSETF)
+        CALL FOCK_DROPACE(ACES(IK,ISPIN))
         IF(ALLOCATED(ACES(IK,ISPIN)%XIG)) DEALLOCATE(ACES(IK,ISPIN)%XIG)
         IF(ALLOCATED(ACES(IK,ISPIN)%XIP)) DEALLOCATE(ACES(IK,ISPIN)%XIP)
         ALLOCATE(ACES(IK,ISPIN)%XIG(NGL*NDIM,NB))

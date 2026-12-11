@@ -167,6 +167,7 @@ export LOBJS = \
         ${OBJDIR}/vespaw_error.o \
         ${OBJDIR}/vespaw_filehandler.o \
         ${OBJDIR}/vespaw_clock.o \
+        ${OBJDIR}/vespaw_gpu.o \
         ${OBJDIR}/vespaw_lock.o \
         ${OBJDIR}/vespaw_timing.o \
         ${OBJDIR}/vespaw_linkedlist.o \
@@ -252,6 +253,7 @@ OBJECTS3 = \
            ${OBJDIR}/vespaw_onsite.o \
            ${OBJDIR}/vespaw_fock.o \
            ${OBJDIR}/vespaw_vdw.o \
+           ${OBJDIR}/vespaw_socket.o \
            ${OBJDIR}/vespaw_ci.o \
            ${OBJDIR}/vespaw_opteels.o \
 #           ${OBJDIR}/vespaw_localize.o  #removed
@@ -830,6 +832,8 @@ endif
  ${OBJDIR}/vespaw_classical.o : PERIODICTABLE_MODULE.mod
  CLASSICAL_MODULE.mod : ${OBJDIR}/vespaw_classical.o
  UFFTABLE_MODULE.mod : ${OBJDIR}/vespaw_classical.o
+ ## file:src/vespaw_gpu.f90
+ GPU_MODULE.mod : ${OBJDIR}/vespaw_gpu.o
  ## file:src/vespaw_clock.f90
  CLOCK_MODULE.mod : ${OBJDIR}/vespaw_clock.o
  ## file:src/vespaw_constants.f90

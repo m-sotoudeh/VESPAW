@@ -23,6 +23,7 @@
       INTEGER(4)   :: NBEG      ! DECIDES IF RESTART FILE IS READ
       REAL(8)      :: DELT
       LOGICAL(4)   :: TCHK
+      LOGICAL(4)   :: TGHOSTRUN
 !     **************************************************************************
                               CALL TRACE$PUSH('PAW')
                               CALL TIMING$CLOCKON('INITIALIZATION')
@@ -139,6 +140,8 @@
 !     ==USE THE LINE WITH "NOT TSTOP" TO AVOID AN ADDITIONAL LAST TIME STEP
 !     IF(.NOT.TSTOP) CALL TIMESTEP(DELT,TPRINT,NFI,TSTOP)
       CALL DYNOCC$GETL4('DYN',TMERMN)
+!     == THE LAST STEP REPORTS THE FORCES (SEE FORCESTEP IN WAVES$ETOT) ==
+      CALL WAVES$SETL4('LASTSTEP',TLAST)
       CALL TIMESTEP(DELT,TPRINT,NFI,TSTOP)
                               CALL TIMING$CLOCKOFF('TIMESTEP')
 !
@@ -195,7 +198,16 @@
 !     == (SEE THE DEV NOTES).                                        ==
       CALL FILEHANDLER$UNIT('PROT',NFILO)
       CALL TIMING$PRINT('MONOMER',NFILO)
+!     == GHOST-COLLAPSE CHECK OF THE FINAL STATE (2026-12-02): MARKS THE   ==
+!     == .PROT STATUS AND STOPS WITH SCF-404 INSTEAD OF REPORTING A        ==
+!     == COLLAPSED STATE AS CONVERGED.                                     ==
+      CALL PROTREPORT$GHOSTCHECK(TGHOSTRUN)
       CALL FORCESTRESS$PROTREPORT(NFI,TSTOP)
+      IF(TGHOSTRUN) THEN
+        CALL ERROR$MSG('OCCUPIED BANDS SPREAD FAR BEYOND THE ATOMIC VALENCE LEVELS')
+        CALL ERROR$MSG('THE STATE COLLAPSED INTO A GHOST STATE OF A SETUP')
+        CALL ERROR$STOP('PROTREPORT$GHOSTCHECK')
+      END IF
       CALL TRACE$POP
       RETURN
       END
@@ -390,6 +402,8 @@
       CALL WAVES$ETOT
 !     == EXTERNAL POTENTIAL ACTING ON ATOMS ============================
       CALL VEXT$APPLY
+!     == DISPERSION CORRECTION (DFT-D3), IONS ONLY =====================
+      CALL DISP$APPLY()
 !     == SPACE-GROUP SYMMETRY: SYMMETRIZE FORCES AND STRESS =============
       CALL SYMMETRY$GETL4('ON',TCHK)
       IF(TCHK) THEN
@@ -1193,10 +1207,10 @@ END MODULE STOPIT_MODULE
           CALL ENERGYLIST$PRINTONE(NFILO,'LMTO INTERFACE')     
           CALL ENERGYLIST$PRINTONE(NFILO,'DMFT INTERFACE')     
 !
-!         == VAN DER WAALS ENERGY===============================================
-          CALL VDW$GETL4('ON',TCHK)
+!         == DISPERSION CORRECTION (DFT-D3) ====================================
+          CALL DISP$GETL4('ON',TCHK)
           IF(TCHK) THEN
-            CALL ENERGYLIST$PRINTONE(NFILO,'VAN DER WAALS ENERGY')
+            CALL ENERGYLIST$PRINTONE(NFILO,'DISPERSION ENERGY')
           END IF
 !
 !         == CELLOSTAT   =======================================================
@@ -1667,6 +1681,24 @@ END MODULE STOPIT_MODULE
       CALL CELL$GETR8A('STRESS_I',9,STRESS)
       CALL CELL$GETR8A('T(0)',9,RBAS)
       TCAPTURED=.TRUE.
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE FORCESTRESS$GETSTRESS(TOK,STRESS_)
+!     **************************************************************************
+!     ** THE LAST CAPTURED STRESS (-DE/DEPSILON, HARTREE). TOK IS FALSE IF   **
+!     ** NO STRESS WAS COMPUTED (NEITHER GENERIC STRESS=T NOR CELL MOVE=T).  **
+!     **************************************************************************
+      USE FORCESTRESSREPORT_MODULE, ONLY : TCAPTURED,TSTRESS,STRESS
+      IMPLICIT NONE
+      LOGICAL(4),INTENT(OUT) :: TOK
+      REAL(8)   ,INTENT(OUT) :: STRESS_(3,3)
+      LOGICAL(4)             :: TMOVE
+!     **************************************************************************
+      CALL CELL$GETL4('MOVE',TMOVE)
+      TOK=TCAPTURED.AND.(TSTRESS.OR.TMOVE)
+      STRESS_=STRESS
       RETURN
       END
 !

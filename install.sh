@@ -13,6 +13,8 @@
 #    --system              -> what is already loaded (clusters: `module load`)
 #  MPI is checked with a two-task test before it is used; if it does not
 #  work, the serial version is built and the problem is reported.
+#  --with-dftd4 also builds the dftd4 library (DFT-D4 dispersion) from
+#  source with the same compiler and links it in.
 # =============================================================================
 set -euo pipefail
 
@@ -22,6 +24,8 @@ WITH_MPI=1
 RUN_TESTS=1
 TOOLCHAIN="auto"
 STAGE="all"
+WITH_DFTD4=0
+DFTD4_VERSION="4.3.1"
 
 usage() {
   cat <<EOF
@@ -35,6 +39,8 @@ usage: ./install.sh [options]
                                  load gfortran, MPI, OpenBLAS, FFTW, HDF5 first)
   --system            same as --toolchain system
   --no-mpi            build the serial version only
+  --with-dftd4        also build the dftd4 library ($DFTD4_VERSION, from source, needs
+                      cmake and network access) for !DISPERSION METHOD='D4'
   --no-test           skip the post-install check
   --stage STAGE       run only one stage: env | build | install | test
   -h, --help          this help
@@ -53,6 +59,7 @@ while [ $# -gt 0 ]; do
     --toolchain=*) TOOLCHAIN="${1#*=}"; shift ;;
     --system) TOOLCHAIN="system"; shift ;;
     --no-mpi) WITH_MPI=0; shift ;;
+    --with-dftd4) WITH_DFTD4=1; shift ;;
     --no-test) RUN_TESTS=0; shift ;;
     --stage) STAGE="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -113,14 +120,15 @@ get_micromamba() {
 }
 # gfortran 15: VESPAW is tested with it (the build's template preprocessor
 # was first tested with 16 in 2026-10 and needed a larger stack there).
-CONDA_PKGS="python=3.12 numpy pyyaml h5py make gfortran=15 openblas fftw hdf5"
-PY_PKGS="python=3.12 numpy pyyaml h5py"
+CONDA_PKGS="python=3.12 numpy pyyaml h5py ase phonopy phono3py make gfortran=15 openblas fftw hdf5"
+PY_PKGS="python=3.12 numpy pyyaml h5py ase phonopy phono3py"
 
 if want env; then
   case "$TOOLCHAIN" in
     conda)
       get_micromamba
       PKGS="$CONDA_PKGS"; [ "$WITH_MPI" -eq 1 ] && PKGS="$PKGS openmpi"
+      [ "$WITH_DFTD4" -eq 1 ] && ! command -v cmake >/dev/null && PKGS="$PKGS cmake"
       say "installing the toolchain from conda-forge into $ENV (a few minutes)"
       if [ -x "$ENV/bin/python3" ]; then
         "$MAMBA" install -y -q -r "$PREFIX/mamba" -p "$ENV" -c conda-forge $PKGS >>"$LOG" 2>&1
@@ -131,6 +139,7 @@ if want env; then
     brew)
       [ -n "$BREW" ] || fail "Homebrew not found (install it, or use --toolchain conda)"
       FORMULAE="gcc openblas fftw hdf5"; [ "$WITH_MPI" -eq 1 ] && FORMULAE="$FORMULAE open-mpi"
+      [ "$WITH_DFTD4" -eq 1 ] && ! command -v cmake >/dev/null && FORMULAE="$FORMULAE cmake"
       MISSING=""
       for f in $FORMULAE; do "$BREW" list --versions "$f" >/dev/null 2>&1 || MISSING="$MISSING $f"; done
       if [ -n "$MISSING" ]; then
@@ -232,6 +241,41 @@ if [ "$WITH_MPI" -eq 1 ] && want build; then
 fi
 
 # -----------------------------------------------------------------------------
+#  2b. optional: the dftd4 library (DFT-D4), built with the same compiler
+#      and BLAS as VESPAW so that only one Fortran runtime is loaded.
+#      VESPAW calls its C interface (src/vespaw_vdw.f90, DISP_D4).
+# -----------------------------------------------------------------------------
+D4DIR="$PREFIX/dftd4"
+D4CPP=""; D4LIBS=""
+if [ "$WITH_DFTD4" -eq 1 ]; then
+  if want build && [ ! -f "$D4DIR/include/dftd4.h" ]; then
+    CMAKE="$(PATH="$TOOL/bin:$PATH" command -v cmake || true)"
+    [ -n "$CMAKE" ] || fail "--with-dftd4 needs cmake (brew install cmake, or load a cmake module)"
+    say "building dftd4 $DFTD4_VERSION from source (a few minutes, downloads its dependencies)"
+    D4SRC="$PREFIX/dftd4-src"
+    rm -rf "$D4SRC"; mkdir -p "$D4SRC"
+    curl -fsSL "https://github.com/dftd4/dftd4/archive/refs/tags/v$DFTD4_VERSION.tar.gz" \
+      | tar -xz -C "$D4SRC" --strip-components=1 || fail "dftd4 download failed"
+    BLASLIB=""
+    case "$TOOLCHAIN" in
+      brew)  BLASLIB="$OB/lib/libopenblas.dylib" ;;
+      conda) for f in "$ENV/lib/libopenblas.dylib" "$ENV/lib/libopenblas.so"; do [ -f "$f" ] && BLASLIB="$f"; done ;;
+    esac
+    D4ARGS="-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$D4DIR -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DWITH_API=ON -DWITH_OpenMP=ON"
+    [ -n "$BLASLIB" ] && D4ARGS="$D4ARGS -DBLAS_LIBRARIES=$BLASLIB -DLAPACK_LIBRARIES=$BLASLIB"
+    [ "$OS" = "Darwin" ] && D4ARGS="$D4ARGS -DCMAKE_OSX_ARCHITECTURES=$MACH"
+    ( cd "$D4SRC" && PATH="$TOOL/bin:$PATH" FC="$FC" "$CMAKE" -S . -B _build $D4ARGS \
+        && "$CMAKE" --build _build -j 4 && "$CMAKE" --install _build ) >>"$LOG" 2>&1 \
+      || fail "dftd4 build failed"
+    [ -f "$D4DIR/include/dftd4.h" ] || fail "dftd4 build did not install dftd4.h"
+    rm -rf "$D4SRC"
+    say "dftd4 installed in $D4DIR"
+  fi
+  D4CPP="-DCPPVAR_DFTD4 "
+  D4LIBS="-L$D4DIR/lib -ldftd4 -Wl,-rpath,$D4DIR/lib "
+fi
+
+# -----------------------------------------------------------------------------
 #  3. parameter file and build
 # -----------------------------------------------------------------------------
 ARCH="gfortran_${PLAT//-/_}"
@@ -256,9 +300,9 @@ FCFLAGS_PROF="-c -pg -O3 -funroll-loops"
 FCFLAGS_DBG="-c -g -fbounds-check -fimplicit-none -std=legacy"
 LDFLAGS_SCALAR="-I\${OBJDIR} $INCDIRS -L\${OBJDIR} $LIBDIRS"
 LDFLAGS_PARALLEL="-I\${OBJDIR} $INCDIRS -L\${OBJDIR} $LIBDIRS"
-LIBS_SCALAR="-lfftw3 -lopenblas -lpthread -lm -fopenmp $HDF5LIBS"
-LIBS_PARALLEL="-lfftw3 -lopenblas -lpthread -lm -fopenmp $HDF5LIBS"
-CPPFLAGS="-DCPPVAR_FFT_FFTW3 -DCPPVAR_BLAS_OPENBLAS -DCPPVAR_HDF5 -DCPPVAR_U77 -DCPPVAR_COMPILER_G95 "
+LIBS_SCALAR="$D4LIBS-lfftw3 -lopenblas -lpthread -lm -fopenmp $HDF5LIBS"
+LIBS_PARALLEL="$D4LIBS-lfftw3 -lopenblas -lpthread -lm -fopenmp $HDF5LIBS"
+CPPFLAGS="$D4CPP-DCPPVAR_FFT_FFTW3 -DCPPVAR_BLAS_OPENBLAS -DCPPVAR_HDF5 -DCPPVAR_U77 -DCPPVAR_COMPILER_G95 "
 FEXT="f90"
 EOF
 BINDIR="$REPO/bin/$ARCH"
@@ -308,6 +352,12 @@ if want test && [ "$RUN_TESTS" -eq 1 ]; then
   ( cd "$REPO/testsuite" && "$PY" run.py pbe_atom si8_gamma ) >"$CHK" 2>&1 || true
   grep -E "\[FAIL\]|regression cases passed" "$CHK" || true
   grep -q "2/2 regression cases passed" "$CHK" || fail "serial check failed (see $CHK)"
+  if [ "$WITH_DFTD4" -eq 1 ]; then
+    say "checking DFT-D4 (dftd4 library)"
+    ( cd "$REPO/testsuite" && "$PY" run.py si_d3:d4 ) >"$CHK.d4" 2>&1 || true
+    grep -E "\[FAIL\]|\[SKIP\]|regression cases passed" "$CHK.d4" || true
+    grep -q "\[PASS\] d4: energy" "$CHK.d4" || fail "D4 check failed (see $CHK.d4)"
+  fi
   if [ "$WITH_MPI" -eq 1 ] && [ -x "$BINDIR/vespaw_fast_mpi.x" ]; then
     say "checking the MPI version on 2 tasks"
     ( cd "$REPO/testsuite" && VESPAW_REGRESSION_NP=2 VESPAW_MPIRUN="$MPIRUN" \

@@ -1,0 +1,23 @@
+# CE -- HBS: ce_hbs_sc_v1 with two f projectors (NPRO ... 2, as the VASP POTCARs), promoted 2026-12-07.
+# ACWF volume error fcc/bcc: ce_hbs_sc_v1 +2.17/+1.17 %  ->  ce_hbs_sc_v2 -0.34/-0.86 %
+#   (regression_hard/setup_verification, fit_80ry.txt)
+# Header of ce_hbs_sc_v1 follows.
+# CE -- PAW setup (HBS construction), rebuilt 2026-09-27
+# Replaces ce_ndlss_sc_v0 (see AUDIT.md), which the setup audit flagged.
+# Parameters: CP-PAW parameters/stp.cntl entry CE_HBS_SC; projectors
+#   NPRO=2 2 2 1 (two per s/p/d channel: the recipe that removed
+#   the NiO incompleteness collapse).
+# Checked: builds for an isolated atom (PBE) with no ghost state and no
+#   incompleteness warning. NOT yet validated in solids (lattice constants,
+#   cutoff convergence) unless stated in AUDIT.md.
+#
+  !SPECIES NAME='CE' NPRO=2 2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='CE_HBS_SC_V2' EL='CE' ZV=12. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=2. RC/RCOV=0.5 !END
+    !END
+  !END

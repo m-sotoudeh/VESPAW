@@ -586,7 +586,8 @@ END MODULE NSPH_SCAN_MODULE
       REAL(8)   ,PARAMETER  :: RHOMIN=1.D-10
       CHARACTER(16)         :: CENV
       LOGICAL(4)            :: TGRA
-      INTEGER(4)            :: NSPIN,LX,NQ,IQ,IR,LM,IS
+      INTEGER(4)            :: NSPIN,LX,NQ,IQ,IR,LM,IS,IT,NT
+      REAL(8)   ,ALLOCATABLE:: TPROJ(:,:,:,:)   ! (NR,LMRX,NT,NSPIN) PRODUCTS
       REAL(8)               :: R(NR),RINV(NR),EOFR(NR),WORK(NR),WORK1(NR)
       REAL(8)   ,ALLOCATABLE:: DRHO(:,:,:)
       REAL(8)   ,ALLOCATABLE:: Y(:,:),DX(:,:),DY(:,:),DZ(:,:)  ! (LMRX,NQ)
@@ -623,6 +624,7 @@ END MODULE NSPH_SCAN_MODULE
       DY=TRANSPOSE(QUADDYLMY(1:NQ,1:LMRX))
       DZ=TRANSPOSE(QUADDYLMZ(1:NQ,1:LMRX))
 !     == DENSITY, RADIAL DERIVATIVE AND TANGENTIAL GRADIENT ON (R,Q) ====
+                               CALL TIMING$CLOCKON('XCNSPH:SYNTH')
       ALLOCATE(DRHO(NR,LMRX,NSPIN))
       ALLOCATE(RQ(NR,NQ,NSPIN),DRQ(NR,NQ,NSPIN))
       ALLOCATE(GXQ(NR,NQ,NSPIN),GYQ(NR,NQ,NSPIN),GZQ(NR,NQ,NSPIN))
@@ -630,26 +632,51 @@ END MODULE NSPH_SCAN_MODULE
         DO LM=1,LMRX
           CALL RADIAL$DERIVE(GID,NR,RHOIN(:,LM,IS),DRHO(:,LM,IS))
         ENDDO
-        RQ(:,:,IS)=MATMUL(RHOIN(:,:,IS),Y)
-        DRQ(:,:,IS)=MATMUL(DRHO(:,:,IS),Y)
-        GXQ(:,:,IS)=MATMUL(RHOIN(:,:,IS),DX)
-        GYQ(:,:,IS)=MATMUL(RHOIN(:,:,IS),DY)
-        GZQ(:,:,IS)=MATMUL(RHOIN(:,:,IS),DZ)
+      ENDDO
+!     == THE 5*NSPIN PRODUCTS ARE INDEPENDENT: ONE THREAD EACH, EACH THE SAME ==
+!     == SERIAL MATMUL AS BEFORE, SO THE RESULT DOES NOT DEPEND ON THREADS   ==
+!$omp parallel do schedule(static,1) default(shared) private(IT,IS)
+      DO IT=1,5*NSPIN
+        IS=(IT-1)/5+1
+        SELECT CASE(MOD(IT-1,5)+1)
+          CASE(1)
+            RQ(:,:,IS)=MATMUL(RHOIN(:,:,IS),Y)
+          CASE(2)
+            DRQ(:,:,IS)=MATMUL(DRHO(:,:,IS),Y)
+          CASE(3)
+            GXQ(:,:,IS)=MATMUL(RHOIN(:,:,IS),DX)
+          CASE(4)
+            GYQ(:,:,IS)=MATMUL(RHOIN(:,:,IS),DY)
+          CASE(5)
+            GZQ(:,:,IS)=MATMUL(RHOIN(:,:,IS),DZ)
+        END SELECT
       ENDDO
 !     == FUNCTIONAL ON THE GRID; STORE WEIGHTED DERIVATIVES ===========
       ALLOCATE(VQ(NR,NQ,NSPIN),AR(NR,NQ,NSPIN))
       ALLOCATE(AX(NR,NQ,NSPIN),AY(NR,NQ,NSPIN),AZ(NR,NQ,NSPIN))
       VQ=0.D0; AR=0.D0; AX=0.D0; AY=0.D0; AZ=0.D0
       EOFR=0.D0
-      G2=0.D0
-      DO IQ=1,NQ
-        RHAT=(/QUADX(IQ),QUADY(IQ),QUADZ(IQ)/)
-        DO IR=1,NR
+                               CALL TIMING$CLOCKOFF('XCNSPH:SYNTH')
+                               CALL TIMING$CLOCKON('XCNSPH:POINTS')
+!     == THE RADIAL POINTS ARE INDEPENDENT AND EACH SUMS ITS ANGULAR POINTS  ==
+!     == IN THE SAME ORDER, SO THREADS GIVE BIT-IDENTICAL RESULTS. ONE      ==
+!     == SERIAL CALL FIRST, SO THAT THE DFT OBJECT AND ITS TABLES (WPBE)    ==
+!     == ARE INITIALIZED BEFORE THE THREADS READ THEM.                      ==
+      CALL DFT(1.D0,0.D0,0.D0,0.D0,0.D0,E,VT,VS,GT2,GS2,GST)
+!$omp parallel do schedule(static) default(shared) &
+!$omp private(IR,IQ,RHAT,G1,G2,E,VT,VS,GT2,GS2,GST,A1,A2)
+      DO IR=1,NR
+        DO IQ=1,NQ
+          RHAT=(/QUADX(IQ),QUADY(IQ),QUADZ(IQ)/)
           IF(R(IR).LT.1.D-8) CYCLE
           IF(RQ(IR,IQ,1).LE.RHOMIN) CYCLE
           G1=DRQ(IR,IQ,1)*RHAT+(/GXQ(IR,IQ,1),GYQ(IR,IQ,1),GZQ(IR,IQ,1)/)*RINV(IR)
-          IF(NSPIN.EQ.2) G2=DRQ(IR,IQ,2)*RHAT &
-     &                     +(/GXQ(IR,IQ,2),GYQ(IR,IQ,2),GZQ(IR,IQ,2)/)*RINV(IR)
+          IF(NSPIN.EQ.2) THEN
+            G2=DRQ(IR,IQ,2)*RHAT &
+     &        +(/GXQ(IR,IQ,2),GYQ(IR,IQ,2),GZQ(IR,IQ,2)/)*RINV(IR)
+          ELSE
+            G2=0.D0
+          END IF
           IF(.NOT.TGRA) THEN
             G1=0.D0; G2=0.D0
           END IF
@@ -677,14 +704,37 @@ END MODULE NSPH_SCAN_MODULE
           END IF
         ENDDO
       ENDDO
+                               CALL TIMING$CLOCKOFF('XCNSPH:POINTS')
+                               CALL TIMING$CLOCKON('XCNSPH:PROJ')
 !     == PROJECTION BACK ONTO Y_LM ======================================
+!     == THE PRODUCTS OF ALL SPINS IN PARALLEL (ONE THREAD EACH, SAME SERIAL ==
+!     == MATMUL), THEN SUMMED IN THE ORIGINAL ORDER                          ==
+      NT=1
+      IF(TGRA) NT=5
+      ALLOCATE(TPROJ(NR,LMRX,NT,NSPIN))
+!$omp parallel do schedule(static,1) default(shared) private(IT,IS)
+      DO IT=1,NT*NSPIN
+        IS=(IT-1)/NT+1
+        SELECT CASE(MOD(IT-1,NT)+1)
+          CASE(1)
+            TPROJ(:,:,1,IS)=MATMUL(VQ(:,:,IS),TRANSPOSE(Y))
+          CASE(2)
+            TPROJ(:,:,2,IS)=MATMUL(AX(:,:,IS),TRANSPOSE(DX))
+          CASE(3)
+            TPROJ(:,:,3,IS)=MATMUL(AY(:,:,IS),TRANSPOSE(DY))
+          CASE(4)
+            TPROJ(:,:,4,IS)=MATMUL(AZ(:,:,IS),TRANSPOSE(DZ))
+          CASE(5)
+            TPROJ(:,:,5,IS)=MATMUL(AR(:,:,IS),TRANSPOSE(Y))
+        END SELECT
+      ENDDO
       DO IS=1,NSPIN
-        VXC(:,:,IS)=MATMUL(VQ(:,:,IS),TRANSPOSE(Y))
+        VXC(:,:,IS)=TPROJ(:,:,1,IS)
         IF(TGRA) THEN
-          VXC(:,:,IS)=VXC(:,:,IS)+MATMUL(AX(:,:,IS),TRANSPOSE(DX)) &
-     &                           +MATMUL(AY(:,:,IS),TRANSPOSE(DY)) &
-     &                           +MATMUL(AZ(:,:,IS),TRANSPOSE(DZ))
-          DRHO(:,:,IS)=MATMUL(AR(:,:,IS),TRANSPOSE(Y))    ! REUSED: <A_R Y_LM>
+          VXC(:,:,IS)=VXC(:,:,IS)+TPROJ(:,:,2,IS) &
+     &                           +TPROJ(:,:,3,IS) &
+     &                           +TPROJ(:,:,4,IS)
+          DRHO(:,:,IS)=TPROJ(:,:,5,IS)    ! REUSED: <A_R Y_LM>
           DO LM=1,LMRX
             WORK=DRHO(:,LM,IS)*R**2
             CALL RADIAL$DERIVE(GID,NR,WORK,WORK1)
@@ -696,6 +746,7 @@ END MODULE NSPH_SCAN_MODULE
       IF(R(1).LT.1.D-8) VXC(1,:,:)=VXC(2,:,:)
       WORK=EOFR*R**2
       CALL RADIAL$INTEGRAL(GID,NR,WORK,EXC)
-      DEALLOCATE(DRHO,Y,DX,DY,DZ,RQ,DRQ,GXQ,GYQ,GZQ,VQ,AR,AX,AY,AZ)
+      DEALLOCATE(DRHO,Y,DX,DY,DZ,RQ,DRQ,GXQ,GYQ,GZQ,VQ,AR,AX,AY,AZ,TPROJ)
+                               CALL TIMING$CLOCKOFF('XCNSPH:PROJ')
       RETURN
       END

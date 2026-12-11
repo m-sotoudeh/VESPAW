@@ -11,3 +11,6 @@ dependencies = ["h5py", "pyyaml"]
 
 [tool.setuptools]
 packages = ["vespaw"]
+
+[tool.setuptools.package-data]
+vespaw = ["data/*.json"]

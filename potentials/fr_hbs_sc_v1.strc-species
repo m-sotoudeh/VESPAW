@@ -1,0 +1,13 @@
+# FR -- HBS semicore (6s6p7s in valence, ZV 9), the cs_hbs_sc_v1 recipe (radii 0.5 RCOV), promoted 2026-12-09.
+# ACWF volume error fcc/bcc: fr_ndlss_sc_v0 (ZV 1) -2.24/-2.62 %  ->  fr_hbs_sc_v1 +0.19/-0.10 %
+#   (regression_hard/setup_verification, fit_80ry.txt, one k-mesh per EOS)
+  !SPECIES NAME='FR' NPRO=2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='FR_HBS_SC_V1' EL='FR' ZV=9. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

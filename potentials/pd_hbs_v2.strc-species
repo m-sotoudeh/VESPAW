@@ -1,0 +1,14 @@
+# PD -- HBS v2: pd_hbs_v1 (4d10, ZV=10) rebuilt with MATCHAE=T (PS partial waves matched
+#   to the all-electron waves, not the node-reduced ones), promoted 2026-12-04.
+# ACWF volume error fcc/bcc +0.18/-0.09 % (VASP Pd -0.10/-0.50), nu 0.18.
+# The default VARIATIONAL mixer converges since the 2026-12-04 mixer fix (benchmarked with PULAY).
+  !SPECIES NAME='PD' NPRO=2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='PD_HBS_V2' EL='PD' ZV=10. TYPE='HBS' MATCHAE=T
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.75 0.75 0.75 0.75
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.67 !END
+      !CORE POW=3. RC/RCOV=0.67 !END
+    !END
+  !END

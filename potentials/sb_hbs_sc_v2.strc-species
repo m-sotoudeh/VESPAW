@@ -1,0 +1,18 @@
+# SB -- PAW setup (HBS), semicore, 2026-12-02
+# Replaces sb_hbs_v1 (ZV 5), whose frozen shallow core overbinds.
+# ZV=15, all matching radii 0.5 RCOV (hbs_sc_v1 family recipe).
+# One p projector (two at RCL 0.5 give a p-channel ghost).
+# ACWF test (PBE, 80 Ry, fcc/bcc volume error vs all-electron):
+#   sb_hbs_v1 -8.0/-7.5 %   ->   sb_hbs_sc_v2 +0.6/-0.1 %
+#   (regression_hard/setup_verification, fit_80ry.txt)
+#
+  !SPECIES NAME='SB' NPRO=2 1 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='SB_HBS_SC' EL='SB' ZV=15. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

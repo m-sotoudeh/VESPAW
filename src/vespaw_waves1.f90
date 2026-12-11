@@ -144,6 +144,12 @@ LOGICAL(4)  :: THAMILTON=.FALSE.  ! HAMILTON MATRIX AVAILABLE
 LOGICAL(4)  :: TRAWSTATES=.FALSE. ! PROVIDES NON-DIAGONALIZED WAVE FUNCTIONS THROUGH $GETR
 LOGICAL(4)  :: TFORCEX=.TRUE.
 LOGICAL(4)  :: TSTRESSX=.FALSE.
+!== !CONTROL!GENERIC:FORCESTEP='FINAL': WITH ATOMS AT REST, THE WAVE-FUNCTION ==
+!== AND FOCK FORCE TERMS ARE EVALUATED ONLY IN THE LAST STEP (TLASTSTEP, SET ==
+!== BY THE DRIVER), WHICH IS THE STEP WHOSE FORCES ARE REPORTED. DEFAULT     ==
+!== 'EVERY' (TFORCEFINAL=.FALSE.): EVERY STEP, AS BEFORE.                    ==
+LOGICAL(4)  :: TFORCEFINAL=.FALSE.
+LOGICAL(4)  :: TLASTSTEP=.FALSE.
 !===============================================================================
 !== PERMANENT DATA, WHICH ARE ORGANIZED BY THE ROUTINES ITSELF                ==
 !===============================================================================
@@ -234,6 +240,11 @@ INTEGER(4)                :: IKPTSELECTED=0
       INTEGER(4)                :: PROCACHENPRO=-1
       REAL(8)   ,ALLOCATABLE    :: PROCACHER(:,:)   !(3,NAT)
       COMPLEX(8),ALLOCATABLE    :: PROCACHEPRO(:,:) !(NGL,NPRO)
+!     == GPU BUILD: SET BY DAVIDSON_BLOCK_SWEEP (WAVES$SETDEVKEEP) WHILE IT    ==
+!     == HOLDS ITS BAND BLOCK ON THE DEVICE. WAVES_HPSI AND WAVES_OPSI THEN    ==
+!     == READ PSI AND WRITE HPSI/OPSI THERE AND LEAVE THE HOST COPIES ALONE.   ==
+!     == ALWAYS .FALSE. IN CPU BUILDS.                                         ==
+      LOGICAL(4)                :: TDEVKEEP=.FALSE.
 
 CONTAINS
 !     ...1.........2.........3.........4.........5.........6.........7.........8
@@ -410,6 +421,7 @@ END MODULE WAVES_MODULE
 !     **************************************************************************
       USE WAVES_MODULE
       IMPLICIT NONE
+      REAL(8)   ,ALLOCATABLE :: RWORK1(:)   ! GAMMASUPER REAL-SPACE ORBITAL
       CHARACTER(*),INTENT(IN) :: ID
       INTEGER(4)  ,INTENT(IN) :: LEN
       REAL(8)     ,INTENT(OUT):: VAL(LEN)
@@ -538,6 +550,7 @@ END MODULE WAVES_MODULE
         NB=THIS%NB
         NBH=THIS%NBH
         TINV=GSET%TINV
+        IF(GSET%TSUPER) TINV=.FALSE. ! GAMMASUPER: BANDS ARE NOT PACKED IN PAIRS
         ALLOCATE(CWORK1(NGL))
         CWORK1(:)=(0.D0,0.D0)
         IF(TINV) THEN
@@ -576,7 +589,15 @@ END MODULE WAVES_MODULE
           CALL ERROR$STOP('WAVES$GETR8A')
         END IF
         ALLOCATE(CWORK2(NRL))
-        CALL PLANEWAVE$FFT('GTOR',1,NGL,CWORK1,NRL,CWORK2)
+        IF(GSET%TSUPER) THEN
+!         == GAMMASUPER: HALF-SPHERE COEFFICIENTS OF A REAL FUNCTION ======
+          ALLOCATE(RWORK1(NRL))
+          CALL PLANEWAVE$SUPFFT('GTOR',1,NGL,CWORK1,NRL,RWORK1)
+          CWORK2(:)=CMPLX(RWORK1(:),0.D0,KIND=8)
+          DEALLOCATE(RWORK1)
+        ELSE
+          CALL PLANEWAVE$FFT('GTOR',1,NGL,CWORK1,NRL,CWORK2)
+        END IF
         DEALLOCATE(CWORK1)
         IF(EXTPNTR%TIM) THEN
           DO IR=1,NRL
@@ -623,6 +644,7 @@ END MODULE WAVES_MODULE
           CALL ERROR$STOP('WAVES$GETR8A')
         END IF
         TINV=GSET%TINV
+        IF(GSET%TSUPER) TINV=.FALSE. ! GAMMASUPER: BANDS ARE NOT PACKED IN PAIRS
         NB=THIS%NB
         NBH=THIS%NBH
         NAT=MAP%NAT
@@ -706,6 +728,7 @@ END MODULE WAVES_MODULE
 !     **************************************************************************
       USE WAVES_MODULE
       IMPLICIT NONE
+      REAL(8)   ,ALLOCATABLE :: RWORK1(:)   ! GAMMASUPER REAL-SPACE ORBITAL
       CHARACTER(*),INTENT(IN) :: ID
       INTEGER(4)  ,INTENT(IN) :: LEN
       COMPLEX(8)  ,INTENT(OUT):: VAL(LEN)
@@ -752,6 +775,7 @@ END MODULE WAVES_MODULE
         NB=THIS%NB
         NBH=THIS%NBH
         TINV=GSET%TINV
+        IF(GSET%TSUPER) TINV=.FALSE. ! GAMMASUPER: BANDS ARE NOT PACKED IN PAIRS
         ALLOCATE(CWORK1(NGL))
         CWORK1(:)=(0.D0,0.D0)
 !!$WRITE(*,*)"IB=",IB
@@ -791,7 +815,15 @@ END MODULE WAVES_MODULE
           CALL ERROR$CHVAL('ID',ID)
           CALL ERROR$STOP('WAVES$GETR8A')
         END IF
-        CALL PLANEWAVE$FFT('GTOR',1,NGL,CWORK1,NRL,VAL)
+        IF(GSET%TSUPER) THEN
+!         == GAMMASUPER: HALF-SPHERE COEFFICIENTS OF A REAL FUNCTION ======
+          ALLOCATE(RWORK1(NRL))
+          CALL PLANEWAVE$SUPFFT('GTOR',1,NGL,CWORK1,NRL,RWORK1)
+          VAL(:)=CMPLX(RWORK1(:),0.D0,KIND=8)
+          DEALLOCATE(RWORK1)
+        ELSE
+          CALL PLANEWAVE$FFT('GTOR',1,NGL,CWORK1,NRL,VAL)
+        END IF
         DEALLOCATE(CWORK1)
 !
 !     ==========================================================================
@@ -823,6 +855,7 @@ END MODULE WAVES_MODULE
           CALL ERROR$STOP('WAVES$GETR8A')
         END IF
         TINV=GSET%TINV
+        IF(GSET%TSUPER) TINV=.FALSE. ! GAMMASUPER: BANDS ARE NOT PACKED IN PAIRS
         NB=THIS%NB
         NBH=THIS%NBH
         NAT=MAP%NAT
@@ -1032,6 +1065,10 @@ END MODULE WAVES_MODULE
         THAMILTON=VAL
       ELSE IF(ID.EQ.'FORCE') THEN
         TFORCEX=VAL
+      ELSE IF(ID.EQ.'FORCEFINAL') THEN
+        TFORCEFINAL=VAL
+      ELSE IF(ID.EQ.'LASTSTEP') THEN
+        TLASTSTEP=VAL
       ELSE IF(ID.EQ.'STRESS') THEN
         TSTRESSX=VAL
       ELSE IF(ID.EQ.'RAWSTATES') THEN
@@ -1170,6 +1207,7 @@ END MODULE WAVES_MODULE
       INTEGER(4)             :: NBH
       INTEGER(4)             :: NGL
       INTEGER(4)             :: NRL,NR1L,NR1START,NR2,NR3
+      INTEGER(4)             :: NTASKSK,THISTASKK
       LOGICAL(4)             :: TINV
       LOGICAL(4)             :: TSCANDELOCCHK
       LOGICAL(4)             :: TCHK       ! FOCK EXCHANGE ON
@@ -1241,6 +1279,10 @@ END MODULE WAVES_MODULE
       IF(TCHK) CALL WAVES_KDISTRIBUTEFOCK(NTASKS,NKPT,TINVARR,ICOLOR,KMAP)
       DEALLOCATE(TINVARR)
       CALL MPE$NEW('MONOMER','K',NTASKS,ICOLOR)
+!     == GPU BUILD: A K-GROUP OF SEVERAL TASKS SPLITS THE GRID, WHICH THE   ==
+!     == DEVICE-RESIDENT PATHS DO NOT HANDLE (GPU$SETDISTGRID)              ==
+      CALL MPE$QUERY('K',NTASKSK,THISTASKK)
+      CALL GPU$SETDISTGRID(NTASKSK.GT.1)
       IF(TCHK) THEN
         ALLOCATE(ICOLORX(NTASKS))
         DO I=1,NTASKS
@@ -1344,7 +1386,11 @@ END MODULE WAVES_MODULE
 !       == GAMMA-POINT HALF-SPHERE (TSUPER) STORAGE -- SEE LGAMMASUPER'S OWN ==
 !       == DECLARATION COMMENT. MUST HAPPEN BEFORE THE NGL QUERY BELOW SO    ==
 !       == GSET%NGL PICKS UP THE HALVED COUNT.                              ==
-        IF(GSET%TINV.AND.LGAMMASUPER) THEN
+!       == ONLY AT K=0: TINV IS ALSO TRUE AT THE OTHER TIME-REVERSAL-       ==
+!       == INVARIANT K-POINTS (K=G/2), WHERE HALF-SPHERE STORAGE IS NOT     ==
+!       == VALIDATED; THESE KEEP THE STANDARD (PAIR-PACKED) STORAGE         ==
+        IF(GSET%TINV.AND.LGAMMASUPER &
+     &     .AND.SUM(ABS(XK(:,IKPTL))).LT.1.D-10) THEN
           CALL PLANEWAVE$SETL4('SUPER',.TRUE.)
         END IF
         CALL PLANEWAVE$GETL4('SUPER',GSET%TSUPER)
@@ -1678,6 +1724,7 @@ END MODULE WAVES_MODULE
       LOGICAL(4)             :: TSTRESS
       LOGICAL(4)             :: TFORCE
       LOGICAL(4)             :: TATOMSMOVE
+      LOGICAL(4)             :: TFORCEEVERY ! TFORCE OF FORCESTEP='EVERY'
       LOGICAL(4)             :: TCHK,TCHK1,TSYM
       COMPLEX(8),ALLOCATABLE :: QMAT(:,:)   
       INTEGER(4)             :: NFILO
@@ -1791,6 +1838,11 @@ END MODULE WAVES_MODULE
       TATOMSMOVE=TFORCE
       TSTRESS=TSTRESS.OR.TSTRESSX
       TFORCE=TFORCE.OR.TFORCEX
+!     == FORCESTEP='FINAL': SKIP THE WAVE-FUNCTION AND FOCK FORCE TERMS IN    ==
+!     == ALL BUT THE LAST STEP WHILE THE ATOMS ARE AT REST. THE LAGRANGE      ==
+!     == MULTIPLIERS (SEE BELOW) ARE STILL SET EVERY STEP AS BEFORE.          ==
+      TFORCEEVERY=TFORCE
+      IF(TFORCEFINAL.AND.(.NOT.TATOMSMOVE).AND.(.NOT.TLASTSTEP)) TFORCE=.FALSE.
       IF(TSTRESS)CALL POTENTIAL$SETL4('STRESS',TSTRESS)
       IF(TFORCE)CALL POTENTIAL$SETL4('FORCE',TFORCE)
 !
@@ -1856,6 +1908,17 @@ END MODULE WAVES_MODULE
 !     == AN UNCONTROLLED KICK AFTER RESTARTING                                ==
 !     ==========================================================================
       IF(TFIRST) THEN
+!       == GAMMASUPER: RANDOM OR READ WAVE FUNCTIONS MAY CARRY AN IMAGINARY ==
+!       == G=0 COEFFICIENT, SEE PLANEWAVE$GAMMAREAL                         ==
+        DO IKPT=1,NKPTL
+          DO ISPIN=1,NSPIN
+            CALL WAVES_SELECTWV(IKPT,ISPIN)
+            CALL PLANEWAVE$SELECT(GSET%ID)
+            IF(.NOT.GSET%TSUPER) CYCLE
+            CALL PLANEWAVE$GAMMAREAL(GSET%NGL,NDIM*THIS%NBH,THIS%PSI0)
+            CALL PLANEWAVE$GAMMAREAL(GSET%NGL,NDIM*THIS%NBH,THIS%PSIM)
+          ENDDO
+        ENDDO
         CALL WAVES$GRAMMSCHMIDT()
       END IF
 !
@@ -2016,11 +2079,13 @@ END MODULE WAVES_MODULE
          DENDIM=LMNXX*LMNXX*NDIMD*NAT
          ALLOCATE(DENMATR(DENDIM))
          DENMATR=RESHAPE(REAL(DENMAT,KIND=8),(/DENDIM/))
+                               CALL TIMING$CLOCKON('W:MIXER')
          IF(MIXERTYPE.EQ.'ANDERSON') THEN
            CALL WAVES_MIXRHO_ANDERSON(NRLVM,NDIMD,MIXG0SQ,MIXNHISTORY,RHODIM,DENDIM,RHOVM,DENMATR,MIXTOL,TCONV,CONVPSI)
          ELSE
            CALL WAVES_MIXRHO_PUL(NRLVM,NDIMD,MIXG0SQ,MIXNHISTORY,RHODIM,DENDIM,RHOVM,DENMATR,MIXTOL,TCONV,CONVPSI)
          END IF
+                               CALL TIMING$CLOCKOFF('W:MIXER')
          CALL WAVES_MAPPSITOPOT('POTTOPSI',NR1L_PM,NR1L_VM,NR2M,NR3M,NDIMD,RHO,RHOVM)
          RHO=RHO/REAL(NGROUPM,KIND=8)
          DEALLOCATE(RHOVM)
@@ -2289,7 +2354,7 @@ END MODULE WAVES_MODULE
 !     == FORCES AND STRESSES                                          ==
 !     ==================================================================
       FORCE=0.D0
-      IF(TFORCE.OR.TSTRESS) THEN
+      IF(TFORCEEVERY.OR.TSTRESS) THEN
 !       == THE ORTHOGONALITY CONSTRAINT CONTRIBUTES -DO<P|PSI>LAMBDA. MD SETS ==
 !       == THE LAGRANGE MULTIPLIERS RLAM0 IN WAVES$ORTHOGONALIZE; THE        ==
 !       == EIGENSOLVERS LEAVE RITZ VECTORS WITH RITZ VALUES EIGVAL, FOR WHICH ==
@@ -2307,6 +2372,7 @@ END MODULE WAVES_MODULE
             ENDDO
           ENDDO
         END IF
+        IF(TFORCE.OR.TSTRESS) THEN
         STRESS1(:,:)=0.D0
         CALL WAVES$FORCE(NAT,LMNXX,NDIMD,DH,FORCE,STRESS1)
         STRESS=STRESS+STRESS1
@@ -2319,6 +2385,7 @@ END MODULE WAVES_MODULE
           FORCE=FORCE+FORCET
           IF(TSTRESS) STRESS=STRESS+STRESS1
           DEALLOCATE(FORCET)
+        END IF
         END IF
 !WRITE(*,FMT='("PRO STRESS ",3F15.7)')STRESS1(1,:)
 !WRITE(*,FMT='("PRO STRESS ",3F15.7)')STRESS1(2,:)
@@ -2333,7 +2400,9 @@ END MODULE WAVES_MODULE
 !     ==================================================================
       IF((OPTIMIZERTYPE.EQ.'CG'.OR.OPTIMIZERTYPE.EQ.'DAV'.OR.OPTIMIZERTYPE.EQ.'RMM') &
      &   .AND.MIXERTYPE.EQ.'VARIATIONAL') THEN
+                               CALL TIMING$CLOCKON('W:MIXER')
         CALL WAVES_VARMIXHAMILTONIAN(NRL,NDIMD,NAT,LMNXX,RHO,DH,DO,CONVPSI)
+                               CALL TIMING$CLOCKOFF('W:MIXER')
       END IF
 !
 !     ==================================================================
@@ -2661,6 +2730,8 @@ CALL TIMING$CLOCKOFF('W:EXPECT')
 !     == STARS OF THE IRREDUCIBLE POINTS (CHECKED AGAINST THEIR WEIGHTS)     ==
       IF(LGAMMASUPER) THEN
         CALL ERROR$MSG('FOCK EXCHANGE: GAMMASUPER STORAGE IS NOT IMPLEMENTED')
+        CALL ERROR$MSG('REMOVE GAMMASUPER=T FROM !CONTROL!DFT; THE STANDARD')
+        CALL ERROR$MSG('GAMMA-POINT STORAGE WORKS WITH HYBRIDS')
         CALL ERROR$STOP('WAVES_FOCKCHECK')
       END IF
       ALLOCATE(XK(3,NKPT))
@@ -4292,6 +4363,13 @@ CALL TIMING$CLOCKOFF('W:EXPECT')
       LOGICAL(4),PARAMETER  :: TPR=.FALSE.
       COMPLEX(8),PARAMETER   :: CI=(0.D0,1.D0)
 !     **************************************************************************
+!     == TEDENMAT: THE ENERGY-WEIGHTED DENSITY MATRIX EDENMAT IS PASSED ON   ==
+!     == TO AUGMENTATION$SPHERE ONLY, WHICH NEVER READS IT, SO NO RESULT     ==
+!     == DEPENDS ON IT. ITS O(NB**2*LMNX) LOOP WAS 11% OF A 216-ATOM RUN. IT ==
+!     == IS SKIPPED AND EDENMAT IS RETURNED AS ZERO. BEFORE IT IS USED       ==
+!     == AGAIN: THE NON-PACKED BRANCH BELOW DOES NOT RESET FUNC FOR EACH IB1 ==
+!     == (ISSUE G3 IN DOCS/GPU_DESIGN.MD).                                   ==
+      LOGICAL(4),PARAMETER  :: TEDENMAT=.FALSE.
       NDIMD=NDIM**2
       DENMAT(:,:,:)=(0.D0,0.D0)
       EDENMAT(:,:,:)=(0.D0,0.D0)
@@ -4373,10 +4451,11 @@ CALL TIMING$CLOCKOFF('W:EXPECT')
 !     ==========================================================================
 !     == NOW SUM UP EDENMAT  <P|PSITILDE>*LAMBDA*<PSITILDE|P>                 ==
 !     ==========================================================================
+      EDENMAT1(:,:,:,:)=(0.D0,0.D0)
+      IF(TEDENMAT) THEN
       DO IB2=1,NB
         LAGR(:,IB2)=LAMBDA(:,IB2)*OCC(IB2)
       ENDDO
-      EDENMAT1(:,:,:,:)=(0.D0,0.D0)
       IF(TINV.AND.NBH.NE.NB) THEN
         DO IB1=1,NBH
           FUNC(:,:)=(0.D0,0.D0)
@@ -4420,6 +4499,7 @@ CALL TIMING$CLOCKOFF('W:EXPECT')
           ENDDO
         ENDDO
       END IF
+      END IF ! TEDENMAT
 !     == DENSITY MATRIX FOR REAL WAVE FUNCTIONS IS REAL AT A TINV K-POINT     ==
 !     == REGARDLESS OF WHETHER NBH-PACKING OR TSUPER IS IN USE (SAME PHYSICAL==
 !     == ARGUMENT AS DENMAT1 ABOVE) -- SO THIS IS GATED ON RAW TINV, NOT ON   ==
@@ -4743,6 +4823,7 @@ CALL TIMING$CLOCKOFF('W:EXPECT')
       REAL(8)   ,ALLOCATABLE:: DOVER(:,:)
       INTEGER(4)            :: L1,L2,LN1,LN2,LMN1,LMN2,M,IDIMD
       REAL(8)               :: CM(NDIMD,NAT)
+      REAL(8)               :: CM4(4,NAT)   ! (CHARGE,MX,MY,MZ)
       REAL(8)               :: CM1(NDIMD)   ! CHARGE AND MOMENT
       REAL(8)   ,ALLOCATABLE:: WORK(:), WORK1(:)
       REAL(8)   ,ALLOCATABLE:: AEPHI(:,:)
@@ -4819,7 +4900,16 @@ CALL TIMING$CLOCKOFF('W:EXPECT')
         CALL SETUP$ISELECT(0)
       ENDDO
       CALL MPE$COMBINE('MONOMER','+',CM)
-      CALL ATOMLIST$SETR8A('CHARGEANDMOMENTS',0,4*NAT,CM)
+!     == STORED AS (CHARGE,MX,MY,MZ) PER ATOM FOR ANY NDIMD. A COLLINEAR =======
+!     == SPIN (NDIMD=2) IS THE Z COMPONENT.                              =======
+      CM4(:,:)=0.D0
+      CM4(1,:)=CM(1,:)
+      IF(NDIMD.EQ.2) THEN
+        CM4(4,:)=CM(2,:)
+      ELSE IF(NDIMD.EQ.4) THEN
+        CM4(2:4,:)=CM(2:4,:)
+      END IF
+      CALL ATOMLIST$SETR8A('CHARGEANDMOMENTS',0,4*NAT,CM4)
                                    CALL TRACE$POP()
 RETURN
 
@@ -5134,12 +5224,25 @@ RETURN
       COMPLEX(8),ALLOCATABLE :: EIGR(:)     ! (NGL)
       REAL(8)                :: FORCE1(3)
       REAL(8)                :: STRESS1(3,3)
+      REAL(8)                :: FORCE0(3)      ! G=0 TERM, GAMMASUPER
+      REAL(8)                :: STRESS0(3,3)   ! G=0 TERM, GAMMASUPER
+      INTEGER(4)             :: NGAMMA
       REAL(8)                :: SVAR
       REAL(8)                :: R(3,NAT)
       REAL(8)   ,PARAMETER   :: RSMALL=1.D-20
       LOGICAL(4)             :: TFOCK       ! PLANE-WAVE FOCK EXCHANGE
       COMPLEX(8),ALLOCATABLE :: HPJF(:,:,:) ! (1,NBH,NPRO) FOCK PROJECTOR PART
       COMPLEX(8),ALLOCATABLE :: HPSIF(:,:,:)  ! (NGL,NDIM,NBH) (NOT USED)
+      LOGICAL(4),EXTERNAL    :: GPU$ON      ! GPU BUILD: SEE VESPAW_GPU.F90
+      LOGICAL(4)             :: TGPUF       ! DE/D<P| OF ALL ATOMS AT ONCE
+      COMPLEX(8),ALLOCATABLE :: DEDPROJA(:,:,:) ! (NDIM,NBH,NPRO)
+      COMPLEX(8),ALLOCATABLE :: DEDPROA(:,:)    ! (NGL,NPRO)
+      LOGICAL(4)             :: TLAMA       ! LAGRANGE TERM OF ALL ATOMS AT ONCE
+      COMPLEX(8),ALLOCATABLE :: OPROJA(:,:,:)   ! (1,NB,NPRO)
+      COMPLEX(8),ALLOCATABLE :: LAMBDAA(:,:)    ! (NB,NB)
+      LOGICAL(4),EXTERNAL    :: GPU$USE
+      INTEGER(4)             :: IB1F,IB2F
+      LOGICAL(4)             :: TFDEV       ! DE/D<P| AND THE G SUMS ON THE DEVICE
 !     ******************************************************************
                               CALL TRACE$PUSH('WAVES$FORCE')
                               CALL TIMING$CLOCKON('W:FORCE')
@@ -5216,8 +5319,107 @@ RETURN
           END IF
 !
 !         ======================================================================
+!         == GPU BUILD: |DE/DPRO> OF ALL ATOMS AS ONE PRODUCT PSI*DEDPROJ     ==
+!         == (ONE PASS OVER PSI INSTEAD OF ONE PER ATOM). SAME TERMS AS IN    ==
+!         == THE ATOM LOOP BELOW. GPU$ON IS ALWAYS .FALSE. IN CPU BUILDS.     ==
+!         ======================================================================
+          TGPUF=GPU$ON()
+          TFDEV=.FALSE.
+          IF(TGPUF) THEN
+                              CALL TIMING$CLOCKON('F:DEDPROJ')
+            ALLOCATE(DEDPROJA(NDIM,NBH,MAP%NPRO))
+!           == TLAMA (NDIM=1, UNPACKED): THE LAGRANGE TERM OF WAVES_DEDPROJ, ==
+!           == DEDPROJ=DEDPROJ+LAMBDA^T*DO<P|PSI>, FOR ALL ATOMS IN ONE GEMM  ==
+!           == AFTER THE LOOP INSTEAD OF A NAIVE O(NB**2) LOOP PER ATOM       ==
+            TLAMA=(NDIM.EQ.1.AND.NBH.EQ.NB)
+            IF(TLAMA) ALLOCATE(OPROJA(1,NB,MAP%NPRO))
+            IPRO=1
+            DO IAT=1,NAT
+              ISP=MAP%ISP(IAT)
+              CALL SETUP$ISELECT(ISP)
+              LMNX=MAP%LMNX(ISP)
+              LNX=MAP%LNX(ISP)
+              ALLOCATE(DO1(LNX,LNX))
+              CALL SETUP$GETR8A('DO',LNX*LNX,DO1)
+              ALLOCATE(DEDPROJ(NDIM,NBH,LMNX))
+              ALLOCATE(DH1(LMNX,LMNX,NDIM**2))
+              IF(NDIM.EQ.1) THEN
+                DH1(:,:,1)=DH(1:LMNX,1:LMNX,ISPIN,IAT)
+              ELSE 
+                DH1(:,:,:)=DH(1:LMNX,1:LMNX,:,IAT)
+              END IF
+              IF(TLAMA) THEN
+                CALL WAVES_DEDPROJ0(NDIM,NBH,NB,LNX,MAP%LOX(1:LNX,ISP),LMNX &
+     &                          ,OCC(:,IKPT,ISPIN) &
+     &                          ,THIS%PROJ(:,:,IPRO:IPRO+LMNX-1),DH1,DO1 &
+     &                          ,DEDPROJ,OPROJA(:,:,IPRO:IPRO+LMNX-1))
+              ELSE
+              CALL WAVES_DEDPROJ(NDIM,NBH,NB,LNX,MAP%LOX(1:LNX,ISP),LMNX &
+     &                          ,OCC(:,IKPT,ISPIN) &
+     &                          ,THIS%PROJ(:,:,IPRO:IPRO+LMNX-1),DH1,DO1 &
+     &                          ,THIS%RLAM0,DEDPROJ)
+              END IF
+              DEALLOCATE(DH1)
+              DEALLOCATE(DO1)
+              IF(ASSOCIATED(THIS%HTBC_NEW)) THEN
+                CALL WAVES_FORCE_ADDHTBC(NDIM,NBH,NB,LMNX,OCC(:,IKPT,ISPIN) &
+     &                            ,THIS%HTBC_NEW(:,:,IPRO:IPRO+LMNX-1),DEDPROJ)
+              END IF
+              IF(TFOCK) THEN
+                CALL WAVES_FORCE_ADDHTBC(NDIM,NBH,NB,LMNX,OCC(:,IKPT,ISPIN) &
+     &                                  ,HPJF(:,:,IPRO:IPRO+LMNX-1),DEDPROJ)
+              END IF
+              DEDPROJA(:,:,IPRO:IPRO+LMNX-1)=DEDPROJ(:,:,:)
+              DEALLOCATE(DEDPROJ)
+              IPRO=IPRO+LMNX
+              CALL SETUP$UNSELECT()
+            ENDDO
+            IF(TLAMA) THEN
+!             == LAMBDA AS IN WAVES_DEDPROJ, THEN AS WAVES_ADDOPROJ (NBH=NB) ==
+              ALLOCATE(LAMBDAA(NB,NB))
+              DO IB2F=1,NB
+                DO IB1F=1,NB
+                  LAMBDAA(IB1F,IB2F)=-THIS%RLAM0(IB1F,IB2F)*0.5D0 &
+     &                       *(OCC(IB1F,IKPT,ISPIN)+OCC(IB2F,IKPT,ISPIN))
+                ENDDO
+              ENDDO
+              IF(GPU$USE('GEMM',NB,MAP%NPRO,NB)) THEN
+                CALL GPU$ZGEMM('T','N',NB,MAP%NPRO,NB,(1.D0,0.D0),LAMBDAA,NB &
+     &                        ,OPROJA,NB,(1.D0,0.D0),DEDPROJA,NB)
+              ELSE
+                CALL ZGEMM('T','N',NB,MAP%NPRO,NB,(1.D0,0.D0),LAMBDAA,NB &
+     &                    ,OPROJA,NB,(1.D0,0.D0),DEDPROJA,NB)
+              END IF
+              DEALLOCATE(LAMBDAA)
+              DEALLOCATE(OPROJA)
+            END IF
+                              CALL TIMING$CLOCKOFF('F:DEDPROJ')
+                              CALL TIMING$CLOCKON('F:DEDPRO')
+            ALLOCATE(DEDPROA(NGL,MAP%NPRO))
+!           == TFDEV: DEDPROA STAYS ON THE DEVICE AND THE G SUMS OF ALL      ==
+!           == ATOMS ARE DONE THERE (WAVES_FORCEDEV) INSTEAD OF THE LOOP.    ==
+!           == THE TEST IS THE SIZE OF DEDPROA (TRANSFER SAVED), NOT THE     ==
+!           == ARITHMETIC INTENSITY OF THE PRODUCT (LIMN2O4 FAILS THAT ONE)  ==
+            TFDEV=GPU$USE('DRES',NGL,MAP%NPRO,0)
+            IF(TFDEV) THEN
+              CALL WAVES_DEDPRODEV(GSET%TINV,NGL,NDIM,NBH,THIS%PSI0,MAP%NPRO &
+     &                            ,DEDPROJA,DEDPROA)
+            ELSE
+            CALL WAVES_DEDPRO(GSET%TINV,NGL,NDIM,NBH,THIS%PSI0,MAP%NPRO &
+     &                       ,DEDPROJA,DEDPROA)
+            END IF
+            DEALLOCATE(DEDPROJA)
+                              CALL TIMING$CLOCKOFF('F:DEDPRO')
+          END IF
+!
+!         ======================================================================
 !         ==                                                                  ==
 !         ======================================================================
+                              CALL TIMING$CLOCKON('F:ATOMS')
+          IF(TFDEV) THEN
+            CALL WAVES_FORCEDEV(MAP,GSET,NAT,R,NGL,GWEIGHT,GVEC,GIJ,TSTRESS &
+     &                         ,DEDPROA,FORCE,STRESS)
+          ELSE
           IPRO=1
           DO IAT=1,NAT
             ISP=MAP%ISP(IAT)
@@ -5225,6 +5427,10 @@ RETURN
             IBPRO=1+SUM(MAP%LNX(1:ISP-1))
             LMNX=MAP%LMNX(ISP)
             LNX=MAP%LNX(ISP)
+            IF(TGPUF) THEN
+              ALLOCATE(DEDPRO(NGL,LMNX))
+              DEDPRO(:,:)=DEDPROA(:,IPRO:IPRO+LMNX-1)
+            ELSE
 !           == DEDPROJ= (DH-LAMBDA*DO)<P|PSPSI> ================================
             ALLOCATE(DO1(LNX,LNX))
             CALL SETUP$GETR8A('DO',LNX*LNX,DO1)
@@ -5260,6 +5466,7 @@ RETURN
             CALL WAVES_DEDPRO(GSET%TINV,NGL,NDIM,NBH,THIS%PSI0,LMNX &
      &                       ,DEDPROJ,DEDPRO)
             DEALLOCATE(DEDPROJ)
+            END IF
 !           == DE= <DPRO|DEDPRO> ===============================================
             ALLOCATE(EIGR(NGL))
             CALL PLANEWAVE$STRUCTUREFACTOR(R(1,IAT),NGL,EIGR)
@@ -5269,6 +5476,26 @@ RETURN
      &           ,GSET%PRO(:,IBPRO:IBPRO+LNX-1),GSET%DPRO(:,IBPRO:IBPRO+LNX-1) &
      &                 ,MAP%LMX,GSET%YLM,GSET%SYLM &
      &                 ,EIGR,DEDPRO,FORCE1,TSTRESS,STRESS1)
+!           == GAMMASUPER: THE SUMMAND IS EQUAL AT G AND -G, SO THE FULL     ==
+!           == SPHERE IS TWICE THE HALF SPHERE MINUS THE G=0 TERM (WHICH IS  ==
+!           == ZERO FOR THE FORCE BUT NOT FOR THE STRESS)                    ==
+            IF(GSET%TSUPER) THEN
+              FORCE1(:)=2.D0*FORCE1(:)
+              STRESS1(:,:)=2.D0*STRESS1(:,:)
+              CALL PLANEWAVE$GETI4('NGAMMA',NGAMMA)
+              IF(NGAMMA.NE.0) THEN
+                CALL WAVES_PROFORCE(LNX,LMNX,MAP%LOX(1:LNX,ISP),1,GWEIGHT &
+     &               ,GVEC(:,NGAMMA:NGAMMA),GIJ(:,NGAMMA:NGAMMA) &
+     &               ,GSET%PRO(NGAMMA:NGAMMA,IBPRO:IBPRO+LNX-1) &
+     &               ,GSET%DPRO(NGAMMA:NGAMMA,IBPRO:IBPRO+LNX-1) &
+     &               ,MAP%LMX,GSET%YLM(NGAMMA:NGAMMA,:) &
+     &               ,GSET%SYLM(NGAMMA:NGAMMA,:,:) &
+     &               ,EIGR(NGAMMA:NGAMMA),DEDPRO(NGAMMA:NGAMMA,:) &
+     &               ,FORCE0,TSTRESS,STRESS0)
+                FORCE1(:)=FORCE1(:)-FORCE0(:)
+                STRESS1(:,:)=STRESS1(:,:)-STRESS0(:,:)
+              END IF
+            END IF
             DEALLOCATE(EIGR)
             DEALLOCATE(DEDPRO)
             FORCE(:,IAT)=FORCE(:,IAT)+FORCE1(:)
@@ -5276,6 +5503,10 @@ RETURN
             IPRO=IPRO+LMNX
             CALL SETUP$UNSELECT()
           ENDDO ! END OF LOOP OVER IAT
+          END IF
+                              CALL TIMING$CLOCKOFF('F:ATOMS')
+          IF(TFDEV) CALL GPU$DROPC8(NGL*MAP%NPRO,DEDPROA)
+          IF(TGPUF) DEALLOCATE(DEDPROA)
           IF(TFOCK) DEALLOCATE(HPJF)
           DEALLOCATE(GIJ)
           DEALLOCATE(GVEC)
@@ -5312,6 +5543,8 @@ RETURN
       COMPLEX(8)               :: CSVAR
 !     **************************************************************************
       CALL PLANEWAVE$GETL4('TINV',TINV)
+!     == GAMMASUPER (NBH=NB): ONE REAL BAND PER SLOT, NOT PACKED PAIRS
+      IF(NBH.EQ.NB) TINV=.FALSE.
 !
 !     ==================================================================
 !     ==  HPROJ = DH<P|PSI>*F                                         ==
@@ -5486,10 +5719,6 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPROJ')
 !         == DYNAMICS -- SEE WAVES$ORTHOGONALIZE'S OWN COMMENT (2026-09-22).  ==
           IF(GSET%TSUPER) THEN
             CALL PLANEWAVE$GETI4('NGAMMA',NGAMMAHPSI)
-            WRITE(*,*) 'DEBUG-HPSI-GAMMA NGAMMAHPSI=',NGAMMAHPSI &
-     &                ,'AIMAG(HPSI(GAMMA,1))=' &
-     &                ,MERGE(AIMAG(THIS%HPSI(MAX(NGAMMAHPSI,1),1,1)),0.D0 &
-     &                       ,NGAMMAHPSI.NE.0)
             IF(NGAMMAHPSI.NE.0) THEN
               DO IB=1,NBH
                 THIS%HPSI(NGAMMAHPSI,1,IB)=CMPLX(REAL(THIS%HPSI(NGAMMAHPSI,1,IB) &
@@ -5578,7 +5807,8 @@ END IF
 !     **                                                                      **
 !     *******************************************P.E. BLOECHL, (1991)***********
       USE WAVES_MODULE, ONLY: MAP_TYPE,GSET_TYPE,LTSCANDELOC,VTAU_W &
-     &                       ,NKPTL,IKPTSELECTED
+     &                       ,NKPTL,IKPTSELECTED,TBUCKET,PROCACHEPRO &
+     &                       ,TDEVKEEP
       IMPLICIT NONE
       INTEGER(4)     ,INTENT(IN) :: ISPIN
       TYPE(MAP_TYPE) ,INTENT(IN) :: MAP  !NAT,NSP,NBAREPRO,NRL,NPRO 
@@ -5607,7 +5837,71 @@ END IF
       REAL(8)   ,ALLOCATABLE     :: XK(:,:)
       COMPLEX(8),ALLOCATABLE     :: HPROJHYB(:,:,:)
       LOGICAL(4)                 :: TFOCK
+      LOGICAL(4),EXTERNAL        :: GPU$ON,GPU$USE,GPU$PRESENTC8
+      LOGICAL(4)                 :: TDEV   ! GPU BUILD: H|PSI> ON THE DEVICE
+      LOGICAL(4)                 :: TKEEP  ! GPU BUILD: CALLER HOLDS PSI,HPSI
+      REAL(8)   ,ALLOCATABLE     :: G2(:)
+      COMPLEX(8),ALLOCATABLE     :: HPROJ1(:,:)
 !     **************************************************************************
+!
+!     == GPU BUILD ONLY (TDEV): PSI GOES TO THE DEVICE ONCE, THE LOCAL       ==
+!     == POTENTIAL, KINETIC AND PROJECTOR TERMS ARE ADDED TO HPSI THERE, AND ==
+!     == HPSI COMES BACK ONCE. THE SAME TERMS AS THE HOST PATH BELOW, WHICH  ==
+!     == MOVED THE BAND BLOCK FOUR TIMES. NOT FOR SPINORS OR THE TAU TERM,   ==
+!     == AND NEVER WHEN A CALLER ALREADY HOLDS PSI OR HPSI ON                ==
+!     == THE DEVICE. IF THE DEVICE VPSI DECLINES (E.G. A DISTRIBUTED GRID),  ==
+!     == THE HOST PATH RUNS UNCHANGED. ALWAYS .FALSE. IN CPU BUILDS.         ==
+!     == FOCK EXCHANGE: FOCK$APPLY FINDS HPSI ON THE DEVICE AND APPLIES THE  ==
+!     == ACE OPERATOR THERE (THE EXACT ONE ON HOST COPIES BEFORE ACE EXISTS).==
+!     == TKEEP (DAVIDSON, SEE WAVES$SETDEVKEEP): PSI AND HPSI ARE ALREADY ON ==
+!     == THE DEVICE, PSI VALID THERE, AND HPSI IS LEFT THERE. THE CALLER HAS ==
+!     == CHECKED THE SAME CONDITIONS WITH WAVES$DEVHPSIOK.                   ==
+      TDEV=.FALSE.
+      TKEEP=TDEVKEEP
+      IF(TKEEP) THEN
+CALL TIMING$CLOCKON('W:HPSI.VPSI')
+        CALL PLANEWAVE$GPUVPSI(NGL,NBH,PSI,NRL,POT(:,1),HPSI,TDEV)
+        IF(TDEV) THEN
+          ALLOCATE(G2(NGL))
+          CALL PLANEWAVE$GETR8A('G2',NGL,G2)
+          IF(TBUCKET) THEN
+            CALL GPU$HPSIKIN(NGL,NBH,G2,.TRUE.,GSET%BUCKET,PSI,HPSI)
+          ELSE
+            CALL GPU$HPSIKIN(NGL,NBH,G2,.FALSE.,G2,PSI,HPSI)
+          END IF
+          DEALLOCATE(G2)
+        ELSE
+!         == DEVICE VPSI DECLINED: HOST PATH ON A HOST COPY OF PSI, HPSI   ==
+!         == GOES TO THE DEVICE AT THE END                                 ==
+          CALL GPU$TOHOSTC8(NGL*NBH,PSI)
+        END IF
+CALL TIMING$CLOCKOFF('W:HPSI.VPSI')
+      ELSE IF(GPU$ON().AND.NDIM.EQ.1.AND..NOT.LTSCANDELOC) THEN
+        IF(GPU$USE('DRES',NGL,NBH,0)) THEN
+          IF(.NOT.GPU$PRESENTC8(NGL*NBH,PSI).AND. &
+     &       .NOT.GPU$PRESENTC8(NGL*NBH,HPSI)) THEN
+CALL TIMING$CLOCKON('W:HPSI.VPSI')
+            CALL GPU$KEEPC8(NGL*NBH,PSI)
+            CALL GPU$CREATEC8(NGL*NBH,HPSI)
+            CALL PLANEWAVE$GPUVPSI(NGL,NBH,PSI,NRL,POT(:,1),HPSI,TDEV)
+            IF(TDEV) THEN
+              ALLOCATE(G2(NGL))
+              CALL PLANEWAVE$GETR8A('G2',NGL,G2)
+              IF(TBUCKET) THEN
+                CALL GPU$HPSIKIN(NGL,NBH,G2,.TRUE.,GSET%BUCKET,PSI,HPSI)
+              ELSE
+                CALL GPU$HPSIKIN(NGL,NBH,G2,.FALSE.,G2,PSI,HPSI)
+              END IF
+              DEALLOCATE(G2)
+            ELSE
+              CALL GPU$DROPC8(NGL*NBH,HPSI)
+              CALL GPU$DROPC8(NGL*NBH,PSI)
+            END IF
+CALL TIMING$CLOCKOFF('W:HPSI.VPSI')
+          END IF
+        END IF
+      END IF
+      IF(.NOT.TDEV) THEN
 CALL TIMING$CLOCKON('W:HPSI.VPSI')
 !     == THIS IS THE H|PSI> OF THE CG/DAV/RMM/EDFT OPTIMIZERS (VESPAW_CG.F90). ==
 !     == IT ONCE WAS DEAD CODE AND PASSED A ZERO TAU-POTENTIAL; WITH         ==
@@ -5621,6 +5915,7 @@ CALL TIMING$CLOCKON('W:HPSI.VPSI')
         CALL WAVES_VPSI(GSET,NGL,NDIM,NBH,NRL,PSI,POT,VTAUDUMMY,HPSI)
       END IF
 CALL TIMING$CLOCKOFF('W:HPSI.VPSI')
+      END IF
 !
 !     ==========================================================================
 !     ==  EVALUATE  DH<P|PSI>                                                 ==
@@ -5672,10 +5967,34 @@ CALL TIMING$CLOCKOFF('W:HPSI.HPROJ')
 !     ==  PLANE-WAVE PAW FOCK EXCHANGE (OPERATOR FROM THE CURRENT-STATE       ==
 !     ==  SNAPSHOT): PLANE-WAVE PART INTO HPSI, COMPENSATION PART INTO HPROJ  ==
       CALL FOCK$GETL4('ON',TFOCK)
-      IF(TFOCK) CALL FOCK$APPLY(GSET%ID,ISPIN,NGL,NDIM,NBH,NPRO,PSI &
-     &                         ,PROJ,HPSI,HPROJ)
+      IF(TFOCK) THEN
+        IF(TDEV) THEN
+          CALL FOCK$APPLYDEV(GSET%ID,ISPIN,NGL,NDIM,NBH,NPRO,PSI &
+     &                      ,PROJ,HPSI,HPROJ)
+        ELSE
+          CALL FOCK$APPLY(GSET%ID,ISPIN,NGL,NDIM,NBH,NPRO,PSI &
+     &                   ,PROJ,HPSI,HPROJ)
+        END IF
+      END IF
 CALL TIMING$CLOCKON('W:HPSI.ADDPRO')
-      CALL WAVES_ADDPRO(MAP,GSET,NAT,R,NGL,NDIM,NBH,NPRO,HPSI,HPROJ)
+      IF(TDEV) THEN
+!       == AS WAVES_ADDPRO (NDIM=1), WITH HPSI ALREADY ON THE DEVICE =======
+        CALL WAVES_FULLPRO(MAP,GSET,NAT,R,NGL,NPRO)
+        ALLOCATE(HPROJ1(NPRO,NBH))
+        DO IB=1,NBH
+          HPROJ1(:,IB)=HPROJ(1,IB,:)
+        ENDDO
+        CALL GPU$ZGEMM('N','N',NGL,NBH,NPRO,(1.D0,0.D0),PROCACHEPRO,NGL &
+     &                ,HPROJ1,NPRO,(1.D0,0.D0),HPSI,NGL)
+        DEALLOCATE(HPROJ1)
+        IF(.NOT.TKEEP) THEN
+          CALL GPU$TOHOSTC8(NGL*NBH,HPSI)
+          CALL GPU$DROPC8(NGL*NBH,HPSI)
+          CALL GPU$DROPC8(NGL*NBH,PSI)
+        END IF
+      ELSE
+        CALL WAVES_ADDPRO(MAP,GSET,NAT,R,NGL,NDIM,NBH,NPRO,HPSI,HPROJ)
+      END IF
 CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
       DEALLOCATE(HPROJ)
 !     == TSUPER: |P>DH<P|PSI> ADDS A GENERALLY-COMPLEX-WEIGHTED REAL         ==
@@ -5690,12 +6009,51 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
       IF(GSET%TSUPER) THEN
         CALL PLANEWAVE$GETI4('NGAMMA',NGAMMAHPSI)
         IF(NGAMMAHPSI.NE.0) THEN
+          IF(TKEEP.AND.TDEV) THEN
+            CALL GPU$ROWREAL(NGL,NBH,NGAMMAHPSI,HPSI)
+          ELSE
           DO IB=1,NBH
             HPSI(NGAMMAHPSI,1,IB)=CMPLX(REAL(HPSI(NGAMMAHPSI,1,IB),KIND=8) &
      &                                  ,0.D0,KIND=8)
           ENDDO
+          END IF
         END IF
       END IF
+      IF(TKEEP.AND..NOT.TDEV) CALL GPU$TODEVC8(NGL*NBH,HPSI)
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      LOGICAL(4) FUNCTION WAVES$DEVHPSIOK(NGL,NDIM,NB)
+!     **************************************************************************
+!     **  GPU BUILD: .TRUE. IF WAVES_HPSI AND WAVES_OPSI CAN WORK ON A BAND   **
+!     **  BLOCK THAT THE CALLER HOLDS ON THE DEVICE (WAVES$SETDEVKEEP).       **
+!     **  THE SAME CONDITIONS AS THE DEVICE PATH OF WAVES_HPSI. ALWAYS        **
+!     **  .FALSE. IN CPU BUILDS.                                              **
+!     **************************************************************************
+      USE WAVES_MODULE, ONLY : LTSCANDELOC
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN) :: NGL,NDIM,NB
+      LOGICAL(4),EXTERNAL   :: GPU$ON,GPU$USE
+!     **************************************************************************
+      WAVES$DEVHPSIOK=.FALSE.
+      IF(.NOT.GPU$ON()) RETURN
+      IF(NDIM.NE.1.OR.LTSCANDELOC) RETURN
+      WAVES$DEVHPSIOK=GPU$USE('DRES',NGL,NB,0)
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE WAVES$SETDEVKEEP(TKEEP)
+!     **************************************************************************
+!     **  GPU BUILD: SWITCHES THE DEVICE-RESIDENT MODE OF WAVES_HPSI AND      **
+!     **  WAVES_OPSI ON AND OFF (SEE TDEVKEEP IN WAVES_MODULE)                **
+!     **************************************************************************
+      USE WAVES_MODULE, ONLY : TDEVKEEP
+      IMPLICIT NONE
+      LOGICAL(4),INTENT(IN) :: TKEEP
+!     **************************************************************************
+      TDEVKEEP=TKEEP
       RETURN
       END
 !
@@ -5716,8 +6074,9 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
       REAL(8)    ,INTENT(IN)   :: R0(3,NAT)
       COMPLEX(8) ,INTENT(IN)   :: PROJ(NDIM,NBH,NPRO)
       COMPLEX(8) ,INTENT(INOUT):: OPSI(NGL,NDIM,NBH) !PSI ON ETRY, OPSI ON EXIT
-      INTEGER(4)               :: IPRO,IAT,ISP,LNX,LMNX
+      INTEGER(4)               :: IPRO,IAT,ISP,LNX,LMNX,IB
       COMPLEX(8) ,ALLOCATABLE  :: OPROJ(:,:,:)
+      COMPLEX(8) ,ALLOCATABLE  :: OPROJ1(:,:)
       REAL(8)    ,ALLOCATABLE  :: DO(:,:)      ! 1-CENTER OVERLAP
 !     *****************************************************************
 !
@@ -5753,7 +6112,22 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
 !     ==============================================================
       !ALLOCATE(THIS%OPSI(NGL,NDIM,NBH))
       !THIS%OPSI(:,:,:)=THIS%PSI0(:,:,:)
-      CALL WAVES_ADDPRO(MAP,GSET,NAT,R0,NGL,NDIM,NBH,NPRO,OPSI,OPROJ)
+      IF(TDEVKEEP) THEN
+!       == GPU BUILD (WAVES$SETDEVKEEP, NDIM=1): OPSI IS ON THE DEVICE AND ==
+!       == HOLDS PSI THERE. AS WAVES_ADDPRO, BUT THE PRODUCT STAYS THERE.  ==
+                                 CALL TIMING$CLOCKON('WAVES_ADDPRO')
+        CALL WAVES_FULLPRO(MAP,GSET,NAT,R0,NGL,NPRO)
+        ALLOCATE(OPROJ1(NPRO,NBH))
+        DO IB=1,NBH
+          OPROJ1(:,IB)=OPROJ(1,IB,:)
+        ENDDO
+        CALL GPU$ZGEMM('N','N',NGL,NBH,NPRO,(1.D0,0.D0),PROCACHEPRO,NGL &
+     &                ,OPROJ1,NPRO,(1.D0,0.D0),OPSI,NGL)
+        DEALLOCATE(OPROJ1)
+                                 CALL TIMING$CLOCKOFF('WAVES_ADDPRO')
+      ELSE
+        CALL WAVES_ADDPRO(MAP,GSET,NAT,R0,NGL,NDIM,NBH,NPRO,OPSI,OPROJ)
+      END IF
       DEALLOCATE(OPROJ)
       ! THIS THIS%OPSI IS MY O|PSI> FOR CG
       RETURN
@@ -5796,6 +6170,7 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
       INTEGER(4)             :: IB0,NBLK
       COMPLEX(8)             :: PSIUP,PSIDN
       COMPLEX(8),ALLOCATABLE :: HTAUPSI(:,:,:)
+      LOGICAL(4)             :: TGPUDONE
 !     **************************************************************************
 !
 !     ==========================================================================
@@ -5818,8 +6193,15 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
 !     ==  THE MEMORY-SPIKE TRADEOFF THAT COMMENT WARNS ABOUT IS REAL BUT      ==
 !     ==  SMALL ON ANY MODERN MACHINE FOR REALISTIC NRL*NBH (VERIFIED ON A    ==
 !     ==  REAL RUN, NOT ASSUMED) -- SEE THE DEV NOTES, PHASE 1.           ==
+!     ==                                                                      ==
+!     ==  GPU BUILD: THE NDIM=1 PRODUCT RUNS IN ONE PASS ON THE DEVICE WHEN   ==
+!     ==  ONE TASK HOLDS THE WHOLE GRID (PLANEWAVE$GPUVPSI, VESPAW_GPU.F90).  ==
 !     ==========================================================================
-      IF(NDIM.EQ.1) THEN
+      TGPUDONE=.FALSE.
+      IF(NDIM.EQ.1) CALL PLANEWAVE$GPUVPSI(NGL,NBH,PSI,NRL,V(:,1),HPSI,TGPUDONE)
+      IF(TGPUDONE) THEN
+!       == LOCAL-POTENTIAL PART DONE ON THE DEVICE ============================
+      ELSE IF(NDIM.EQ.1) THEN
         IF(GSET%TSUPER) THEN
 !         == TSUPER: NBH=NB HERE (NO BAND PAIRING -- SEE LGAMMASUPER), AND  ==
 !         == PSI(:,1,IB) IS ONE ORBITAL'S OWN HALF-SPHERE COEFFICIENTS, SO  ==
@@ -6151,6 +6533,8 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
       REAL(8)                :: RWDBG
       COMPLEX(8)             :: CVARDBG
       COMPLEX(8),PARAMETER   :: CI=(0.D0,1.D0)
+      LOGICAL(4),EXTERNAL    :: GPU$ON,GPU$DISTGRID
+      LOGICAL(4)             :: TDONE
 !     ******************************************************************
                                CALL TRACE$PUSH('WAVES_DENSITY')
 !RELEASED 8.OCT.99 
@@ -6180,16 +6564,16 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
           CALL ERROR$MSG('WITH GAMMA-POINT SUPER WAVE FUNCTIONS')
           CALL ERROR$STOP('WAVES_DENSITY')
         END IF
+!       == GPU BUILD: ON THE DEVICE IF PLANEWAVE$GPUSUPRHO ACCEPTS ======
+        IF(GPU$ON()) THEN
+          CALL PLANEWAVE$GPUSUPRHO(NGL,NBH,PSIOFG,F,NRL,RHO,TDONE)
+          IF(TDONE) THEN
+                                 CALL TRACE$POP()
+            RETURN
+          END IF
+        END IF
         ALLOCATE(PSIOFRR(NRL,NBH))
         CALL PLANEWAVE$SUPFFT('GTOR',NBH,NGL,PSIOFG,NRL,PSIOFRR)
-        CALL PLANEWAVE$GETR8('RWEIGHT',RWDBG)
-        DO IBH=1,NBH
-          CALL PLANEWAVE$SCALARPRODUCT(' ',NGL,1,1,PSIOFG(:,:,IBH),1 &
-     &                                 ,PSIOFG(:,:,IBH),CVARDBG)
-          WRITE(*,*) 'DEBUG-DENSITY-NORM IBH=',IBH,'F=',F(IBH) &
-     &              ,'RNORM=',SUM(PSIOFRR(:,IBH)**2)*RWDBG &
-     &              ,'GNORM=',REAL(CVARDBG,KIND=8)
-        ENDDO
         RHO(:,:)=0.D0
         DO IBH=1,NBH
           F1=F(IBH)
@@ -6198,7 +6582,6 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
             RHO(IR,1)=RHO(IR,1)+F1*PSIOFRR(IR,IBH)**2
           ENDDO
         ENDDO
-        WRITE(*,*) 'DEBUG-DENSITY-TOTALQ=',SUM(RHO(:,1))*RWDBG
         DEALLOCATE(PSIOFRR)
                                  CALL TRACE$POP()
         RETURN
@@ -6226,6 +6609,12 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
         CALL ERROR$MSG('SPINOR WAVE FUNCTIONS ARE NOT COMPATIBLE')
         CALL ERROR$MSG('WITH SUPER WAVE FUNCTIONS')
         CALL ERROR$STOP('WAVES_DENSITY')
+      END IF
+!     == GPU BUILD, NDIM=1: PSI(R) STAYS ON THE DEVICE (WAVES_DENSITYDEV) ==
+      IF(NDIM.EQ.1.AND.GPU$ON().AND..NOT.GPU$DISTGRID()) THEN
+        CALL WAVES_DENSITYDEV(NGL,NRL,NB,NBH,TINV,F,PSIOFG,RHO)
+                               CALL TRACE$POP()
+        RETURN
       END IF
       RHO(:,:)=0.D0
       IF(TINV) THEN
@@ -6304,7 +6693,132 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
       RETURN
       END
 !
+!     .....................................................................
+      SUBROUTINE WAVES_DENSITYDEV(NGL,NRL,NB,NBH,TINV,F,PSIOFG,RHO)
+!     **************************************************************************
+!     **  GPU BUILD: WAVES_DENSITY FOR NDIM=1 (NOT TSUPER). SAME BATCHES OF   **
+!     **  NFFTBLK BANDS AND, FOR EACH POINT, THE SAME BANDS ADDED IN THE SAME **
+!     **  ORDER WITH THE SAME EXPRESSIONS. PSI(R) OF A BATCH IS CREATED ON    **
+!     **  THE DEVICE, SO GPU$PWFFT WRITES IT THERE (PRESENT-OR CLAUSES) AND   **
+!     **  ONLY RHO RETURNS TO THE HOST. IF THE FFT RAN ON THE HOST INSTEAD,   **
+!     **  GPU$NPWFFT IS UNCHANGED AND THE BATCH IS UPLOADED.                  **
+!     **************************************************************************
+      IMPLICIT NONE
+      INTEGER(4),PARAMETER  :: NFFTBLK=32   ! AS IN WAVES_DENSITY
+      INTEGER(4),INTENT(IN) :: NGL,NRL,NB,NBH
+      LOGICAL(4),INTENT(IN) :: TINV
+      REAL(8)   ,INTENT(IN) :: F(NB)
+      COMPLEX(8),INTENT(IN) :: PSIOFG(NGL,NBH)
+      REAL(8)   ,INTENT(OUT):: RHO(NRL)
+      COMPLEX(8),ALLOCATABLE:: PSIOFR(:,:)  !(NRL,NFFTBLK)
+      COMPLEX(8),ALLOCATABLE:: EI2KR(:)     !(NRL) SQUARED BLOCH PHASE FACTOR
+      REAL(8)               :: S1(NFFTBLK),S2(NFFTBLK)
+      LOGICAL(4)            :: TSKIP(NFFTBLK)
+      INTEGER(8),EXTERNAL   :: GPU$NPWFFT
+      INTEGER(8)            :: N0
+      INTEGER(4)            :: IB0,NBLK,K,IBH,IR
+      REAL(8)               :: F1,F2,RE,IM,SUM
+      COMPLEX(8)            :: P,PSI1
+!     **************************************************************************
+      ALLOCATE(PSIOFR(NRL,MIN(NBH,NFFTBLK)))
+      IF(TINV) THEN
+        ALLOCATE(EI2KR(NRL))
+        CALL PLANEWAVE$GETC8A('EIKR',NRL,EI2KR)
+        DO IR=1,NRL
+          EI2KR(IR)=EI2KR(IR)**2
+        ENDDO
+      ELSE
+        ALLOCATE(EI2KR(1))
+        EI2KR(:)=(0.D0,0.D0)
+      END IF
+      RHO(:)=0.D0
+!$acc data create(PSIOFR) copyin(EI2KR) copy(RHO)
+      DO IB0=1,NBH,NFFTBLK
+        NBLK=MIN(NFFTBLK,NBH-IB0+1)
+        N0=GPU$NPWFFT()
+        CALL PLANEWAVE$FFT('GTOR',NBLK,NGL,PSIOFG(1,IB0),NRL,PSIOFR)
+        IF(GPU$NPWFFT().EQ.N0) THEN
+!$acc update device(PSIOFR)
+        END IF
+!       == FACTORS AND SKIPPED BANDS, AS IN WAVES_DENSITY ======================
+        DO K=1,NBLK
+          IBH=IB0+K-1
+          IF(TINV) THEN
+            F1=F(2*IBH-1)
+            F2=0.D0
+            IF(2*IBH.LE.NB) F2=F(2*IBH)
+            S1(K)=0.5D0*(F1+F2)
+            S2(K)=0.5D0*(F1-F2)
+            TSKIP(K)=(S1(K).EQ.0.D0.AND.S2(K).EQ.0.D0)
+          ELSE
+            S1(K)=F(IBH)
+            S2(K)=0.D0
+            TSKIP(K)=(S1(K).EQ.0.D0)
+          END IF
+        ENDDO
+!$acc parallel loop present(PSIOFR,EI2KR,RHO) copyin(S1,S2,TSKIP) &
+!$acc private(SUM,P,PSI1,RE,IM,K)
+        DO IR=1,NRL
+          SUM=RHO(IR)
+!$acc loop seq
+          DO K=1,NBLK
+            IF(TSKIP(K)) CYCLE
+            P=PSIOFR(IR,K)
+            IF(TINV) THEN
+              PSI1=S1(K)*CONJG(P)
+              IF(S2(K).NE.0.D0) PSI1=PSI1+S2(K)*P*EI2KR(IR)
+              SUM=SUM+REAL(P*PSI1,KIND=8)
+            ELSE
+              RE= REAL(P,KIND=8)
+              IM=AIMAG(P)
+              SUM=SUM+S1(K)*(RE**2+IM**2)
+            END IF
+          ENDDO
+          RHO(IR)=SUM
+        ENDDO
+      ENDDO
+!$acc end data
+      DEALLOCATE(EI2KR)
+      DEALLOCATE(PSIOFR)
+      RETURN
+      END SUBROUTINE WAVES_DENSITYDEV
+!
 !     .....................................................NLSMX........
+      SUBROUTINE WAVES_DEDPROJ0(NDIM,NBH,NB,LNX,LOX,LMNX,OCC &
+     &                       ,PROJ,DH,DO,DEDPROJ,OPROJ)
+!     **************************************************************************
+!     **  GPU BUILD (WAVES$FORCE, TLAMA): WAVES_DEDPROJ WITHOUT ITS LAGRANGE  **
+!     **  TERM, FOR NBH=NB. RETURNS THE OCCUPATION-WEIGHTED DH<P|PSI> AND     **
+!     **  DO<P|PSI>, AND THE CALLER ADDS LAMBDA^T*DO<P|PSI> FOR ALL ATOMS.    **
+!     **************************************************************************
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)   :: NDIM,NBH,NB,LNX,LMNX
+      INTEGER(4),INTENT(IN)   :: LOX(LNX)
+      REAL(8)   ,INTENT(IN)   :: OCC(NB)
+      COMPLEX(8),INTENT(IN)   :: PROJ(NDIM,NBH,LMNX)
+      COMPLEX(8),INTENT(IN)   :: DH(LMNX,LMNX,NDIM**2)
+      REAL(8)   ,INTENT(IN)   :: DO(LNX,LNX)
+      COMPLEX(8),INTENT(OUT)  :: DEDPROJ(NDIM,NBH,LMNX)
+      COMPLEX(8),INTENT(OUT)  :: OPROJ(NDIM,NBH,LMNX)
+      INTEGER(4)              :: IB,LMN,IDIM
+!     **************************************************************************
+      IF(NBH.NE.NB) THEN
+        CALL ERROR$MSG('ONLY FOR NBH=NB')
+        CALL ERROR$STOP('WAVES_DEDPROJ0')
+      END IF
+      CALL WAVES_HPROJ(NDIM,NBH,LMNX,DH,PROJ,DEDPROJ)
+      DO IB=1,NB
+        DO LMN=1,LMNX
+          DO IDIM=1,NDIM
+            DEDPROJ(IDIM,IB,LMN)=DEDPROJ(IDIM,IB,LMN)*OCC(IB)
+          ENDDO
+        ENDDO
+      ENDDO
+      CALL WAVES_OPROJ(LNX,LOX,DO,NDIM,LMNX,NBH,PROJ,OPROJ)
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
       SUBROUTINE WAVES_DEDPROJ(NDIM,NBH,NB,LNX,LOX,LMNX,OCC &
      &                       ,PROJ,DH,DO,EPS,DEDPROJ)
 !     ******************************************************************
@@ -6417,6 +6931,137 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
       RETURN
       END
 !
+!     ..................................................................
+      SUBROUTINE WAVES_DEDPRODEV(TINV,NGL,NDIM,NBH,PSI,LMNX,DEDPROJ,DEDPRO)
+!     ******************************************************************
+!     **  GPU BUILD: WAVES_DEDPRO WITH THE RESULT LEFT ON THE DEVICE. **
+!     **  DEDPRO IS CREATED THERE HERE, ITS HOST COPY IS NOT WRITTEN. **
+!     **  THE CALLER RELEASES IT WITH GPU$DROPC8. SAME OPERATIONS AS  **
+!     **  WAVES_DEDPRO: ONE MATRIX PRODUCT WITH CONJG(DEDPROJ) (REAL  **
+!     **  PART FOR SUPER WAVE FUNCTIONS), THEN THE TINV AVERAGE.      **
+!     ******************************************************************
+      IMPLICIT NONE
+      LOGICAL(4),INTENT(IN)   :: TINV
+      INTEGER(4),INTENT(IN)   :: NGL
+      INTEGER(4),INTENT(IN)   :: NDIM
+      INTEGER(4),INTENT(IN)   :: NBH
+      COMPLEX(8),INTENT(IN)   :: PSI(NGL,NDIM,NBH)
+      INTEGER(4),INTENT(IN)   :: LMNX
+      COMPLEX(8),INTENT(IN)   :: DEDPROJ(NDIM,NBH,LMNX)
+      COMPLEX(8),INTENT(INOUT):: DEDPRO(NGL,LMNX)
+      COMPLEX(8),ALLOCATABLE  :: DEDPROJ1(:,:,:)
+      LOGICAL(4)              :: TSUPER
+!     ******************************************************************
+      ALLOCATE(DEDPROJ1(NDIM,NBH,LMNX))
+      DEDPROJ1=CONJG(DEDPROJ)
+      CALL PLANEWAVE$GETL4('SUPER',TSUPER)
+      IF(TSUPER) DEDPROJ1=CMPLX(REAL(DEDPROJ1,KIND=8),0.D0,KIND=8)
+      CALL GPU$CREATEC8(NGL*LMNX,DEDPRO)
+      CALL GPU$ZGEMM('N','N',NGL,LMNX,NDIM*NBH,(1.D0,0.D0),PSI,NGL &
+     &              ,DEDPROJ1,NDIM*NBH,(0.D0,0.D0),DEDPRO,NGL)
+      IF(TINV.AND..NOT.TSUPER) CALL PLANEWAVE$GPUINVAVG(NGL,LMNX,DEDPRO)
+      DEALLOCATE(DEDPROJ1)
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE WAVES_FORCEDEV(MAP,GSET,NAT,R,NGL,GWEIGHT,GVEC,GIJ,TSTRESS &
+     &                         ,DEDPRO,FORCE,STRESS)
+!     ******************************************************************
+!     **  GPU BUILD: THE ATOM LOOP OF WAVES$FORCE (WAVES_PROFORCE AND  **
+!     **  THE GAMMASUPER G=0 CORRECTION) FOR ALL ATOMS AT ONCE, WITH  **
+!     **  DEDPRO(NGL,NPRO) ON THE DEVICE (WAVES_DEDPRODEV). ADDS THE  **
+!     **  FORCES TO FORCE AND THE STRESS TO STRESS. THE G SUMS RUN ON **
+!     **  THE DEVICE PER PROJECTOR (GPU$PROFORCE), THE SUM OVER THE   **
+!     **  PROJECTORS OF AN ATOM ON THE HOST.                          **
+!     ******************************************************************
+      USE WAVES_MODULE, ONLY : MAP_TYPE,GSET_TYPE
+      IMPLICIT NONE
+      TYPE(MAP_TYPE) ,INTENT(IN)    :: MAP
+      TYPE(GSET_TYPE),INTENT(IN)    :: GSET
+      INTEGER(4)     ,INTENT(IN)    :: NAT
+      REAL(8)        ,INTENT(IN)    :: R(3,NAT)
+      INTEGER(4)     ,INTENT(IN)    :: NGL
+      REAL(8)        ,INTENT(IN)    :: GWEIGHT
+      REAL(8)        ,INTENT(IN)    :: GVEC(3,NGL)
+      REAL(8)        ,INTENT(IN)    :: GIJ(6,NGL)
+      LOGICAL(4)     ,INTENT(IN)    :: TSTRESS
+      COMPLEX(8)     ,INTENT(IN)    :: DEDPRO(NGL,MAP%NPRO)
+      REAL(8)        ,INTENT(INOUT) :: FORCE(3,NAT)
+      REAL(8)        ,INTENT(INOUT) :: STRESS(3,3)
+      COMPLEX(8)     ,PARAMETER     :: CI=(0.D0,1.D0)
+      INTEGER(4)     ,ALLOCATABLE   :: IPAT(:),IPLN(:),IPLM(:)
+      COMPLEX(8)     ,ALLOCATABLE   :: CIL(:)
+      COMPLEX(8)     ,ALLOCATABLE   :: EIGR(:,:)  ! (NGL,NAT)
+      REAL(8)        ,ALLOCATABLE   :: FP(:,:)    ! (3,NPRO)
+      REAL(8)        ,ALLOCATABLE   :: SP(:,:)    ! (7,NPRO)
+      REAL(8)                       :: F(3),S(6),SDIAG,STRESS1(3,3)
+      INTEGER(4)                    :: NPRO,NGAMMA,IPRO,IAT,ISP,IBPRO
+      INTEGER(4)                    :: LN,L,M,I,J,IJ
+!     ******************************************************************
+      NPRO=MAP%NPRO
+      ALLOCATE(IPAT(NPRO),IPLN(NPRO),IPLM(NPRO),CIL(NPRO))
+      ALLOCATE(EIGR(NGL,NAT))
+      ALLOCATE(FP(3,NPRO),SP(7,NPRO))
+      IPRO=0
+      DO IAT=1,NAT
+        ISP=MAP%ISP(IAT)
+        IBPRO=1+SUM(MAP%LNX(1:ISP-1))
+        CALL PLANEWAVE$STRUCTUREFACTOR(R(1,IAT),NGL,EIGR(:,IAT))
+        DO LN=1,MAP%LNX(ISP)
+          L=MAP%LOX(LN,ISP)
+          DO M=1,2*L+1
+            IPRO=IPRO+1
+            IPAT(IPRO)=IAT
+            IPLN(IPRO)=IBPRO+LN-1
+            IPLM(IPRO)=L**2+M
+            CIL(IPRO)=(-CI)**L
+          ENDDO
+        ENDDO
+      ENDDO
+      IF(IPRO.NE.NPRO) THEN
+        CALL ERROR$MSG('PROJECTOR COUNT INCONSISTENT')
+        CALL ERROR$STOP('WAVES_FORCEDEV')
+      END IF
+      NGAMMA=0
+      IF(GSET%TSUPER) CALL PLANEWAVE$GETI4('NGAMMA',NGAMMA)
+      CALL GPU$PROFORCE(NGL,NPRO,NAT,SIZE(GSET%PRO,2),SIZE(GSET%YLM,2) &
+     &                 ,TSTRESS,GSET%TSUPER,NGAMMA,IPAT,IPLN,IPLM,CIL &
+     &                 ,GVEC,GIJ,GSET%PRO,GSET%DPRO,GSET%YLM,GSET%SYLM &
+     &                 ,EIGR,DEDPRO,FP,SP)
+      IPRO=0
+      DO IAT=1,NAT
+        ISP=MAP%ISP(IAT)
+        F(:)=0.D0
+        S(:)=0.D0
+        SDIAG=0.D0
+        DO I=1,MAP%LMNX(ISP)
+          IPRO=IPRO+1
+          F(:)=F(:)+FP(:,IPRO)
+          S(:)=S(:)+SP(1:6,IPRO)
+          SDIAG=SDIAG+SP(7,IPRO)
+        ENDDO
+        FORCE(:,IAT)=FORCE(:,IAT)+GWEIGHT*2.D0*F(:)
+        IF(TSTRESS) THEN
+          IJ=0
+          DO I=1,3
+            DO J=I,3
+              IJ=IJ+1
+              IF(I.EQ.J) THEN
+                STRESS1(I,J)=GWEIGHT*(2.D0*S(IJ)+SDIAG)
+              ELSE
+                STRESS1(I,J)=GWEIGHT*2.D0*S(IJ)
+                STRESS1(J,I)=STRESS1(I,J)
+              END IF
+            ENDDO
+          ENDDO
+          STRESS(:,:)=STRESS(:,:)+STRESS1(:,:)
+        END IF
+      ENDDO
+      DEALLOCATE(IPAT,IPLN,IPLM,CIL,EIGR,FP,SP)
+      RETURN
+      END
+!
 !     .....................................................NLSMX........
       SUBROUTINE WAVES_DEDPRO(TINV,NGL,NDIM,NBH,PSI,LMNX,DEDPROJ,DEDPRO)
 !     ******************************************************************
@@ -6448,13 +7093,14 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
       INTEGER(4)              :: LMN,IG
       COMPLEX(8),ALLOCATABLE  :: PSIM(:)
       LOGICAL(4),PARAMETER    :: TESSL=.TRUE.
-      COMPLEX(8)              :: DEDPROJ1(NDIM,NBH,LMNX) ! CONJG(<P|PSI>)
+      COMPLEX(8),ALLOCATABLE  :: DEDPROJ1(:,:,:) ! (NDIM,NBH,LMNX) CONJG(<P|PSI>)
       LOGICAL(4)              :: TSUPER
 !     ******************************************************************
 !
 !     ==================================================================
 !     ==  SUPERPOSE WAVE FUNCTION TO OBTAIN DE/D<P|                   ==
 !     ==================================================================
+      ALLOCATE(DEDPROJ1(NDIM,NBH,LMNX))
       DEDPROJ1=CONJG(DEDPROJ)   !TRANSPOSE ASSUMING A HERMITEAN MATRIX
 !     ==  DEPRO=DEPRO+PSI*CONJG(DEPROJ)
       CALL PLANEWAVE$GETL4('SUPER',TSUPER)
@@ -6484,6 +7130,7 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
           DEALLOCATE(PSIM)
         END IF
       END IF
+      DEALLOCATE(DEDPROJ1)
       RETURN
       END
 !
@@ -6570,7 +7217,11 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
 !     ==  DIRECTLY INTO THE CACHE                                     ==
 !     ==================================================================
       IF(ALLOCATED(PROCACHER)) DEALLOCATE(PROCACHER)
-      IF(ALLOCATED(PROCACHEPRO)) DEALLOCATE(PROCACHEPRO)
+      IF(ALLOCATED(PROCACHEPRO)) THEN
+!       == GPU BUILD: RELEASE THE DEVICE COPY FIRST (SEE GPU$KEEPC8) ========
+        CALL GPU$DROPC8(SIZE(PROCACHEPRO),PROCACHEPRO)
+        DEALLOCATE(PROCACHEPRO)
+      END IF
       ALLOCATE(PROCACHER(3,NAT))
       ALLOCATE(PROCACHEPRO(NGL,NPRO))
       ALLOCATE(GVEC(3,NGL))
@@ -6604,6 +7255,9 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
       DEALLOCATE(PRO)
       DEALLOCATE(EIGR)
       DEALLOCATE(GVEC)
+!     == GPU BUILD: THE PROJECTORS STAY ON THE DEVICE UNTIL THE NEXT MISS, SO ==
+!     == <P|PSI> AND |P><P|PSI> MOVE ONLY THE WAVE FUNCTIONS (GPU$KEEPC8)    ==
+      CALL GPU$KEEPC8(SIZE(PROCACHEPRO),PROCACHEPRO)
 !
 !     ==================================================================
 !     ==  UPDATE THE CACHE KEY                                        ==
@@ -6673,6 +7327,39 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
             PROPSI(IDIM,IB,IPRO)=PROPSI1(IPRO,ICOL)
           ENDDO
         ENDDO
+      ENDDO
+      DEALLOCATE(PROPSI1)
+                               CALL TIMING$CLOCKOFF('WAVES_PROJECTIONS')
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE WAVES$PROJECTIONSDEV(NAT,R,NGL,NB,NPRO,PSI,PROPSI)
+!     ******************************************************************
+!     **  GPU BUILD: AS WAVES_PROJECTIONS (NDIM=1) FOR A PSI WHOSE     **
+!     **  VALID COPY IS ON THE DEVICE (DAVIDSON, WAVES$SETDEVKEEP).    **
+!     **  LOCAL PLANE WAVES ONLY, THE CALLER SUMS OVER THE K-GROUP.    **
+!     ******************************************************************
+      USE WAVES_MODULE, ONLY : MAP,GSET,PROCACHEPRO
+      IMPLICIT NONE
+      INTEGER(4)     ,INTENT(IN) :: NAT
+      REAL(8)        ,INTENT(IN) :: R(3,NAT)
+      INTEGER(4)     ,INTENT(IN) :: NGL,NB,NPRO
+      COMPLEX(8)     ,INTENT(IN) :: PSI(NGL,NB)
+      COMPLEX(8)     ,INTENT(OUT):: PROPSI(1,NB,NPRO)
+      COMPLEX(8)     ,ALLOCATABLE:: PROPSI1(:,:)  !(NPRO,NB)
+      INTEGER(4)                 :: IB
+!     ******************************************************************
+                                CALL TIMING$CLOCKON('WAVES_PROJECTIONS')
+      IF(NPRO.NE.MAP%NPRO.OR.GSET%NGL.NE.NGL) THEN
+        CALL ERROR$MSG('INCONSISTENT NPRO OR NGL')
+        CALL ERROR$STOP('WAVES$PROJECTIONSDEV')
+      END IF
+      CALL WAVES_FULLPRO(MAP,GSET,NAT,R,NGL,NPRO)
+      ALLOCATE(PROPSI1(NPRO,NB))
+      CALL PLANEWAVE$SCALARPRODUCTDEV(NGL,1,NPRO,PROCACHEPRO,NB,PSI,PROPSI1)
+      DO IB=1,NB
+        PROPSI(1,IB,:)=PROPSI1(:,IB)
       ENDDO
       DEALLOCATE(PROPSI1)
                                CALL TIMING$CLOCKOFF('WAVES_PROJECTIONS')

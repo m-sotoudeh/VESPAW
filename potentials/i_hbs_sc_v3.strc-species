@@ -1,0 +1,23 @@
+# I -- HBS: i_hbs_sc_v2 rebuilt with MATCHAE=T (PS partial waves matched to the
+#   all-electron waves, not the node-reduced ones), promoted 2026-12-05.
+# ACWF volume error fcc/bcc: i_hbs_sc_v2 +1.59/+0.86 %  ->  i_hbs_sc_v3 +1.29/+0.65 %
+#   (regression_hard/setup_verification, fit_80ry.txt)
+# Header of i_hbs_sc_v2 follows.
+# I -- PAW setup (HBS), semicore, 2026-12-02
+# Replaces i_hbs_v1 (ZV 7), whose frozen shallow core overbinds.
+# ZV=17, all matching radii 0.5 RCOV (hbs_sc_v1 family recipe).
+# P cutoff 0.6 RCOV (0.5 gives a p-channel ghost).
+# ACWF test (PBE, 80 Ry, fcc/bcc volume error vs all-electron):
+#   i_hbs_v1 -3.1/-3.1 %   ->   i_hbs_sc_v2 +1.5/+0.8 %
+#   (regression_hard/setup_verification, fit_80ry.txt)
+#
+  !SPECIES NAME='I_' NPRO=2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='I_HBS_SC_V3' EL='I' ZV=17. TYPE='HBS' MATCHAE=T
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.6 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

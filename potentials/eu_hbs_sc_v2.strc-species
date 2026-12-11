@@ -1,0 +1,14 @@
+# EU -- eu_hbs_sc_v1 with two f projectors and LRHOX=6 (l up to 6 in the one-center density, as VASP LMAXMIX=6), promoted 2026-12-08.
+# ACWF volume error fcc/bcc: eu_hbs_sc_v1 +2.58/-0.89 %  ->  eu_hbs_sc_v2 +0.24/+0.40 %
+#   (regression_hard/setup_verification, fit_80ry.txt, one k-mesh per EOS)
+# Use MIXER='PULAY': benchmarked with it, the default VARIATIONAL mixer converges too slowly on the f metals.
+  !SPECIES NAME='EU' NPRO=2 2 2 2 LRHOX=6 RAD/RCOV=1.2
+    !AUGMENT ID='EU_HBS_SC_V2' EL='EU' ZV=17. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

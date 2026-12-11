@@ -749,7 +749,7 @@ END IF
       REAL(8)      ,INTENT(IN) :: R(3,NAT)  ! ATOM POSITIONS
       REAL(8)      ,INTENT(IN) :: RAD(NAT)  ! CUTOFF RADIUS FOR THE NEIGHORLIST
       INTEGER(4)   ,INTENT(IN) :: NNX       ! X#(NEIGHBORS PER ATOM)
-      INTEGER(4)   ,INTENT(OUT):: NNB       ! #(NEIGHBORS)
+      INTEGER(4)   ,INTENT(OUT):: NNB       ! #(NEIGHBORS); IF >NNX ONLY NNX STORED
       INTEGER(4)   ,INTENT(OUT):: NNLIST(5,NNX) ! NEIGHBORLIST (IAT1,IAT2,IT(3))
       REAL(8)                  :: RC
       REAL(8)                  :: RBASINV(3,3)
@@ -786,16 +786,11 @@ END IF
       DO IAT1=1,NAT
 !       == PLACE ONSITE ELEMENT FOR EACH ATOM FIRST IN THE NEIGHBORLIST
         NNB=NNB+1
-        IF(NNB.GT.NNX) THEN
-          CALL ERROR$MSG('MAXIMUM NUMBER OF NEIGHBORS EXCEEDED (1ST MSG)')
-          CALL ERROR$I4VAL('IAT',IAT1)
-          CALL ERROR$I4VAL('NNB',NNB)
-          CALL ERROR$I4VAL('NNX',NNX)
-          CALL ERROR$STOP('LMTO$NEIGHBORLIST')
+        IF(NNB.LE.NNX) THEN
+          NNLIST(1,NNB)=IAT1
+          NNLIST(2,NNB)=IAT1
+          NNLIST(3:5,NNB)=0
         END IF
-        NNLIST(1,NNB)=IAT1
-        NNLIST(2,NNB)=IAT1
-        NNLIST(3:5,NNB)=0
         DO IAT2=1,NAT
           X0=RFOLD(1,IAT1)-RFOLD(1,IAT2)
           Y0=RFOLD(2,IAT1)-RFOLD(2,IAT2)
@@ -817,20 +812,8 @@ END IF
                 D2=SUM(D(:)**2)
                 IF(D2.GT.RMAX2) CYCLE
                 NNB=NNB+1
-                IF(NNB.GT.NNX) THEN
-                  CALL ERROR$MSG('MAXIMUM NUMBER OF NEIGHBORS EXCEEDED')
-                  CALL ERROR$MSG(' (2ND MSG)')
-                  CALL ERROR$I4VAL('NNB',NNB)
-                  CALL ERROR$I4VAL('NNX',NNX)
-                  CALL ERROR$I4VAL('IAT1',IAT1)
-                  CALL ERROR$I4VAL('IAT2',IAT2)
-                  CALL ERROR$I4VAL('IT1',IT1)
-                  CALL ERROR$I4VAL('IT2',IT2)
-                  CALL ERROR$I4VAL('IT3',IT3)
-                  CALL ERROR$R8VAL('RMAX',SQRT(RMAX2))
-                  CALL ERROR$R8VAL('|D|',SQRT(D2))
-                  CALL ERROR$STOP('LMTO$NEIGHBORLIST')
-                END IF
+!               == BEYOND NNX ONLY COUNT: THE CALLER ENLARGES THE ARRAY =======
+                IF(NNB.GT.NNX) CYCLE
                 NNLIST(1,NNB)=IAT1
                 NNLIST(2,NNB)=IAT2
                 ITVEC(:)=ITVEC(:)+ITFOLD(:,IAT2)-ITFOLD(:,IAT1)

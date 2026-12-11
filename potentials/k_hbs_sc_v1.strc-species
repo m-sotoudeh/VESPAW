@@ -1,0 +1,14 @@
+# K -- HBS semicore with the ca_hbs_sc_v2 recipe (radii 0.5 RCOV, NPRO 2 2 2, LAMBDA 6), promoted 2026-12-11.
+# Replaces k_ndlss_sc_v0, which is fine in the metal but makes the oxides 2-4 % too large.
+# ACWF volume error fcc/bcc/XO/X2O: k_ndlss_sc_v0 +0.20/+0.25/+3.78/+4.10 %  ->  k_hbs_sc_v1 -0.06/-0.01/-0.35/+0.19 %
+#   (regression_hard/setup_verification, fit_80ry.txt; O = o_ndlss_v0)
+  !SPECIES NAME='K_' NPRO=2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='K_HBS_SC_V1' EL='K' ZV=9. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

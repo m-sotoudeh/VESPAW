@@ -139,9 +139,9 @@ python3 testsuite/run.py pbe_atom si8_gamma
 *Expected run time* on the laptop above: about 1 minute serially, and
 about 40 s for `si8_gamma` on two MPI tasks.
 
-The full suite (`python3 testsuite/run.py`) has 23 cases: functionals,
+The full suite (`python3 testsuite/run.py`) has 25 cases: functionals,
 DFT+U, local and plane-wave hybrids, spin–orbit coupling, forces,
-relaxation and symmetry. It takes about 2 hours (2 h 4 min measured) on
+relaxation, symmetry and Γ-point storage. It takes about 2 hours (1 h 54 min measured) on
 the same laptop, without the long runs marked optional.
 
 **Reproducing the results of the method paper** (arXiv:2611.20789).

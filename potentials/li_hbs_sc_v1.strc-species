@@ -1,0 +1,16 @@
+# LI -- HBS with the 1s semicore in valence (ZV 3, as VASP Li_sv), radii 0.5 RCOV, promoted 2026-12-08.
+# ACWF volume error fcc/bcc: li_ndlss_v0 -1.40/-1.54 %  ->  li_hbs_sc_v1 +0.08/-0.06 %
+#   (regression_hard/setup_verification, fit_80ry.txt, one k-mesh per EOS)
+  !SPECIES NAME='LI' NPRO=2 2 1 LRHOX=4 RAD/RCOV=1.2
+    !NTBO NOFL=1 0 0 CV=T LHFWEIGHT=0.07
+          TAILLAMBDA=4. 2. RAUG/RCOV=1.
+          RTAIL/RCOV=1.2 RTAILCUT/RCOV=2. !END
+    !AUGMENT ID='LI_HBS_SC_V1' EL='LI' ZV=3. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

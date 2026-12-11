@@ -70,11 +70,15 @@ class Result:
     written by HDF5IO$WRITE and exactly as documented on each dataset's
     own 'units' HDF5 attribute (see e.g. `h5dump results.h5`).
 
-    Schema note: this reads the /results/* namespace (results.h5 schema
-    revision 2026-09-04) -- a breaking rename of the original
-    2026-09-03 MVP's flat /energy, /forces groups. See
-    src/vespaw_ioroutines.f90, HDF5IO$WRITE, for the authoritative
-    Fortran-side schema.
+    Schema note: this reads the /results/* namespace. Since schema
+    version 2 (2026-12-11, root attributes ``schema_version`` and
+    ``atom_order='input'``) every atom-resolved array is in the order of
+    the structure input. VESPAW sorts atoms by species internally, and
+    files without ``schema_version`` (version 1) hold that internal
+    order: reading one warns, because its atoms need not line up with
+    the input. ``input_to_internal`` and ``internal_to_input`` are the
+    0-based maps between the two orders. See src/vespaw_ioroutines.f90,
+    HDF5IO$WRITE, for the authoritative Fortran-side schema.
 
     eigenvalues/occupations/kpoints/kpoint_weights/homo/lumo/is_metal are
     None whenever the run used dynamical occupations (DYNOCC DYN=T) --
@@ -84,6 +88,10 @@ class Result:
     real-space density, per-atom magnetic moments, SCF iteration
     history -- see the Fortran routine's header comment for why each one
     isn't wired up yet.
+
+    stress, magnetic_moments and sphere_charges (schema 2) are None when
+    the file does not have them: stress needs ``!GENERIC STRESS=T`` or a
+    moving cell, magnetic moments a spin-polarized run.
     """
 
     path: Path
@@ -102,6 +110,21 @@ class Result:
     homo: Optional[float] = None        # eV
     lumo: Optional[float] = None        # eV
     is_metal: Optional[bool] = None
+    schema_version: int = 1
+    atom_order: str = "internal"
+    atomic_numbers: Optional[Any] = None    # (nat,) ndarray
+    atom_ids: Optional[Any] = None          # (nat,) ndarray, 0-based input position
+    input_to_internal: Optional[Any] = None  # (nat,) ndarray, 0-based
+    internal_to_input: Optional[Any] = None  # (nat,) ndarray, 0-based
+    stress: Optional[Any] = None            # (3, 3) ndarray, eV/Angstrom^3,
+                                            # (1/V) dE/d(strain) as in ASE
+    magnetic_moments: Optional[Any] = None  # (nat,) or (nat, 3) ndarray,
+                                            # Bohr magneton, in the atomic sphere
+    sphere_charges: Optional[Any] = None    # (nat,) ndarray, valence electrons
+                                            # in the atomic sphere
+    converged: Optional[bool] = None        # schema 2: True only for the final
+                                            # state of a run that converged
+    stop_reason: Optional[str] = None
 
     @property
     def gap(self) -> Optional[float]:
@@ -126,7 +149,24 @@ class Result:
             return v.decode() if isinstance(v, bytes) else v
 
         with h5py.File(path, "r") as f:
+            schema_version = int(f.attrs.get("schema_version", 1))
+            atom_order = _str(f.attrs.get("atom_order", "internal"))
+            if schema_version < 2:
+                import warnings
+                warnings.warn(
+                    f"{path} has no schema_version (written before "
+                    "2026-12-11): its atoms are in VESPAW's internal "
+                    "species-sorted order, which need not be the order "
+                    "of the structure input", stacklevel=2)
+            s = f["structure"]
+            extra = {k: (s[k][()] if k in s else None)
+                     for k in ("atomic_numbers", "atom_ids",
+                               "input_to_internal", "internal_to_input")}
             r = f["results"]
+            for k in ("stress", "magnetic_moments", "sphere_charges"):
+                extra[k] = r[k][()] if k in r else None
+            extra["converged"] = bool(r["converged"][0]) if "converged" in r else None
+            extra["stop_reason"] = _str(r["stop_reason"][()]) if "stop_reason" in r else None
             energy = float(r["energy"][0])
             forces = r["forces"][()]
             positions = f["structure/positions"][()]
@@ -149,7 +189,39 @@ class Result:
                     species=species, provenance=provenance,
                     eigenvalues=eigenvalues, occupations=occupations,
                     kpoints=kpoints, kpoint_weights=kpoint_weights,
-                    homo=homo, lumo=lumo, is_metal=is_metal)
+                    homo=homo, lumo=lumo, is_metal=is_metal,
+                    schema_version=schema_version, atom_order=atom_order,
+                    **extra)
+
+    def to_atoms(self):
+        """The final structure as an ase.Atoms with a SinglePointCalculator
+        holding energy, forces and, when present, stress and magnetic
+        moments, all in input atom order (needs ASE and a schema-2 file)."""
+        import numpy as np
+        from ase import Atoms
+        from ase.calculators.singlepoint import SinglePointCalculator
+
+        if self.schema_version < 2 or self.atomic_numbers is None:
+            raise VespawError(
+                f"{self.path} is a schema-1 file in internal atom order "
+                "without atomic numbers: rerun with a current VESPAW")
+        atoms = Atoms(numbers=np.asarray(self.atomic_numbers),
+                      positions=np.asarray(self.positions),
+                      cell=np.asarray(self.lattice_vectors), pbc=True)
+        atoms.info["vespaw_names"] = ",".join(self.species)
+        if self.converged is not None:
+            atoms.info["converged"] = self.converged
+        props = {"energy": self.energy, "free_energy": self.energy,
+                 "forces": np.asarray(self.forces)}
+        if self.stress is not None:
+            st = np.asarray(self.stress)
+            props["stress"] = np.array([st[0, 0], st[1, 1], st[2, 2],
+                                        st[1, 2], st[0, 2], st[0, 1]])
+        if self.magnetic_moments is not None:
+            # sphere moments: their sum is not the moment of the cell
+            props["magmoms"] = np.asarray(self.magnetic_moments)
+        atoms.calc = SinglePointCalculator(atoms, **props)
+        return atoms
 
     def write_run_json(self, path: Optional[Union[str, Path]] = None,
                         cntl_path: Optional[Union[str, Path]] = None

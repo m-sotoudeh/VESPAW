@@ -1,0 +1,13 @@
+# XE -- HBS (ZV 8) with MATCHAE=T, two partial waves for s and p, radii 0.5 RCOV, promoted 2026-12-09.
+# ACWF volume error fcc/bcc: xe_ndlss_v0 (one projector per channel) +1.41/+1.44 %  ->  xe_hbs_v1 -0.29/+0.30 %
+#   (radii 0.7 RCOV: +1.13/+1.16 %; regression_hard/setup_verification, fit_80ry.txt, one k-mesh per EOS)
+  !SPECIES NAME='XE' NPRO=2 2 1 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='XE_HBS_V1' EL='XE' ZV=8. TYPE='HBS' MATCHAE=T
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

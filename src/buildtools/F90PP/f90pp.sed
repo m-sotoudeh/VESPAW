@@ -9,6 +9,7 @@ s/#ELSE/#else/g
 s/#ENDIF/#endif/g
 s/[$]/__/g
 s/!__omp /!$omp /g
+s/!__acc/!$acc/g
 s/FFTW_F77.I/fftw_f77.i/g
 s/FFTW3.F03/fftw3.f03/g
 s/MPIF.H/mpif.h/g

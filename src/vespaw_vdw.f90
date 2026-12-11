@@ -1,826 +1,1032 @@
-!***************************************************************************
-!**  VAN DER WAALS INTERACTION DESCRIBED BY AN ADITIONAL PAIR POTENTIAL   **
-!**                                                                       **
-!**  STEFAN GRIMME, J. COMPUT.CHEM. 25, 1463 (2004)                       **
-!**                                                                       **
-!**  (SEE S. GRIMME, JCP132, 154104 (2010) FOR A MORE RECENT VERSION)     **
-!**                                                                       **
-!***************************************************************************
-!!$!        SUBROUTINE VDW$INTERFACE(NAT,R,E,F)
-!!$!
-!!$!       ...................................................................
-!!$        SUBROUTINE VDW$SETL4(ID,VAL)
-!!$        CHARACTER(*),INTENT(IN) :: ID
-!!$        LOGICAL(4)  ,INTENT(IN) :: VAL
-!!$!       ********************************************************************
-!!$        IF(ID.EQ.'ON') THEN
-!!$          TON=VAL
-!!$        ELSE IF(ID.EQ.'PERIODIC') THEN
-!!$          TPERIODIC=VAL
-!!$        ELSE
-!!$          CALL ERROR$MSG('ID NOT RECOGNIZED')
-!!$          CALL ERROR$CHVAL(TRIM(ID),ID)
-!!$          CALL ERROR$STOP('VDW$SETL4')
-!!$        END IF
-!!$        RETURN
-!!$        END
-!!$!
-!!$!       ...................................................................
-!!$        SUBROUTINE VDW$GETL4(ID,VAL)
-!!$        USE VDW_MODULE
-!!$        IMPLICIT NONE
-!!$        CHARACTER(*),INTENT(IN) :: ID
-!!$        LOGICAL(4)  ,INTENT(OUT) :: VAL
-!!$!       ********************************************************************
-!!$        IF(ID.EQ.'ON') THEN
-!!$          VAL=TON
-!!$        ELSE
-!!$          CALL ERROR$MSG('ID NOT RECOGNIZED')
-!!$          CALL ERROR$CHVAL(TRIM(ID),ID)
-!!$          CALL ERROR$STOP('VDW$GETL4')
-!!$        END IF
-!!$        RETURN
 !........1.........2.........3.........4.........5.........6.........7.........8
 !*******************************************************************************
-!**  VAN DER WAALS INTERACTION DESCRIBED BY AN ADITIONAL INTERATOMIC POTENTIAL**
-!**  METHOD AND NUMBERS FROM                                                  **
-!**    S. GRIMME, ET AL. J. CHEM. PHYS, 132 (2010), 154104                    **
+!**  DFT-D3 DISPERSION CORRECTION                                             **
 !**                                                                           **
-!**  NOT YET IMPLEMENTED ARE NEWER DEVELOPMENTS FROM                          **
-!**    S. GRIMME ET AL., J. COMPUT CHEM. 32, 1456 (2011)                      **
+!**  METHOD='D3ZERO': S. GRIMME, J. ANTONY, S. EHRLICH, H. KRIEG,             **
+!**                   J. CHEM. PHYS. 132, 154104 (2010)                       **
+!**  METHOD='D3BJ'  : S. GRIMME, S. EHRLICH, L. GOERIGK,                      **
+!**                   J. COMPUT. CHEM. 32, 1456 (2011)                        **
+!**  METHOD='D4'    : E. CALDEWEYHER ET AL., J. CHEM. PHYS. 150, 154122 (2019)**
+!**                   THROUGH THE DFTD4 LIBRARY (C INTERFACE), BUILD FLAG     **
+!**                   -DCPPVAR_DFTD4 AND -LDFTD4. AS VASP (IVDW=13): EEQ      **
+!**                   CHARGES OF THE NEUTRAL CELL, THREE-BODY TERM (S9=1),    **
+!**                   LIBRARY DEFAULTS FOR CUTOFFS AND WEIGHTS                **
 !**                                                                           **
+!**  THE CONVENTIONS ARE THOSE OF VASP 6.4 (IVDW=11 AND 12), SO THAT THE TWO  **
+!**  CODES GIVE THE SAME DISPERSION ENERGY FOR THE SAME STRUCTURE:            **
+!**  - REFERENCE C6 VALUES, R0AB, COVALENT RADII AND <R4>/<R2> ARE THE        **
+!**    PUBLISHED D3 TABLES (C6 AND R0AB BELOW ARE IDENTICAL TO VASP 6.4)      **
+!**  - PAIR CUTOFF SQRT(9000) BOHR (VASP VDW_RADIUS=50.2 A), COORDINATION-    **
+!**    NUMBER CUTOFF 40 BOHR (VDW_CNRADIUS=21.2 A), BOTH HARD CUTOFFS         **
+!**  - NO THREE-BODY (ATM) TERM                                               **
+!**  - C6(CN_A,CN_B) IS THE GAUSSIAN-WEIGHTED AVERAGE OF THE REFERENCES       **
+!**    (K3=4). IF ALL WEIGHTS UNDERFLOW, THE REFERENCE CLOSEST IN CN IS USED. **
+!**  - FUNCTIONAL PARAMETERS AS IN VASP 6.4 AND S-DFTD3 1.7. HSE06 AND R2SCAN **
+!**    (NOT IN VASP) ARE TAKEN FROM S-DFTD3 1.7 WITH THEIR ORIGINAL PAPERS.   **
+!**  ONLY THE UNIT CONVERSIONS DIFFER: VESPAW USES CODATA 2018, VASP OLDER    **
+!**  VALUES (RELATIVE DIFFERENCE OF THE ENERGY IN EV ABOUT 1E-5).             **
 !**                                                                           **
-!**  PROGRAM DEVELOPED BY MATTHEUS UIJTTEWAAL, CLAUSTHAL, 2010-2012           **
-!**     BASED ON THE PROGRAM BY GRIMME ON HTTP://TOC.UNI-MUENSTER.DE/DFTD3/   **
+!**  THE TERM DOES NOT DEPEND ON THE ELECTRONS. DISP$APPLY ADDS ENERGY,       **
+!**  FORCES AND STRESS ONCE PER STEP AND RECOMPUTES THEM ONLY WHEN THE ATOMIC **
+!**  POSITIONS OR THE CELL HAVE CHANGED.                                      **
 !**                                                                           **
+!**  WRITTEN FOR VESPAW FROM THE PAPERS ABOVE. THE VASP SOURCE WAS READ ONLY  **
+!**  TO MATCH ITS CONVENTIONS. THE REFERENCE TABLES COME FROM THE EARLIER     **
+!**  CP-PAW IMPLEMENTATION (M. UIJTTEWAAL, BASED ON THE PROGRAM BY GRIMME).   **
 !*******************************************************************************
-MODULE DFTD3_MODULE
-LOGICAL                :: TON=.FALSE.    ! OBJECT SWITCHED ON?
-LOGICAL                :: TINI=.FALSE.   ! INIT.? 
-LOGICAL                :: TE63=.FALSE.   ! 3RD ORDER E?
-LOGICAL   ,PARAMETER   :: TPRINT=.FALSE. !
-CHARACTER(16)          :: FUNCTIONAL='NONE'
-INTEGER(4)             :: IMAG=1    ! TAKE PERIODIC IMAGES INTO ACCOUNT 
-INTEGER(4)             :: MAXC      ! MAX_CN (COORDINATION NUMBER)
-INTEGER(4),ALLOCATABLE :: MXC(:)    !:(NSP)
-REAL(8)   ,PARAMETER   :: RMAX=3.D0 ! MAXIMUM DISTANCE FOR ATOM PAIRS (UNITS OF R0)
-REAL(8)   ,PARAMETER   :: ALP=14.D0
-REAL(8)   ,PARAMETER   :: RS18=1.D0
+MODULE DISP_MODULE
+IMPLICIT NONE
+LOGICAL(4)             :: TON=.FALSE.
+CHARACTER(8)           :: METHOD='D3BJ'      ! 'D3ZERO', 'D3BJ' OR 'D4'
+CHARACTER(16)          :: FUNCREQ='AUTO'     ! REQUESTED PARAMETER SET
+CHARACTER(16)          :: PARSET=' '         ! PARAMETER SET IN USE
+CHARACTER(80)          :: PARSRC=' '         ! HOW IT WAS CHOSEN
+LOGICAL(4)             :: TPAR=.FALSE.       ! PARAMETERS RESOLVED
+LOGICAL(4)             :: TSPECIES=.FALSE.   ! SPECIES TABLES SET
+!== USER VALUES OVERRIDE THE PARAMETER SET (UNSET = NOT GIVEN) =================
+REAL(8)   ,PARAMETER   :: UNSET=-1.D300
+REAL(8)                :: US6=UNSET,US8=UNSET,USR6=UNSET,USR8=UNSET
+REAL(8)                :: UA1=UNSET,UA2=UNSET,US9=UNSET
+!== PARAMETERS IN USE (A2 IN BOHR) =============================================
+REAL(8)                :: S6=1.D0,S8=0.D0,SR6=1.D0,SR8=1.D0,A1=0.D0,A2=0.D0
+REAL(8)                :: S9=1.D0            ! THREE-BODY SCALE (D4 ONLY)
+REAL(8)                :: RCUT2=9000.D0      ! (PAIR CUTOFF)**2 [BOHR**2]
+REAL(8)                :: CNCUT2=1600.D0     ! (CN CUTOFF)**2 [BOHR**2]
 REAL(8)   ,PARAMETER   :: K1=16.D0
 REAL(8)   ,PARAMETER   :: K2=4.D0/3.D0
 REAL(8)   ,PARAMETER   :: K3=4.D0
-!===============================================================================
-! GLOBAL AD HOC PARAMETERS. REASONABLE CHOICES ARE BETWEEN 3 AND 5;           ==
-! THIS GIVES SMOOTH CURVES WITH MAXIMA AROUND THE INTEGER VALUES;             ==
-! K3=3 GIVES FOR CN=0 A SLIGHTLY SMALLER VALUE THAN COMPUTED FOR THE FREE ATOM.=
-! THIS ALSO YIELDS TO LARGER CN FOR ATOMS IN LARGER MOLECULES BUT WITH THE    ==
-! SAME CHEMICAL ENVIRONMENT, WHICH IS PHYSICALLY NOT RIGHT;                   ==
-! VALUES >5 MIGHT LEAD TO BUMPS IN THE POTENTIAL                              ==
-!===============================================================================
-REAL(8)                :: S6
-REAL(8)                :: RS6
-REAL(8)                :: S18  
-REAL(8)   ,ALLOCATABLE :: RCOV(:)          !:(NSP)
-REAL(8)   ,ALLOCATABLE :: RCUTAB(:,:)      !(NSP), :(NSP,NSP)
-REAL(8)   ,ALLOCATABLE :: R2R4(:)          !(NSP) <R^2>/<R^4>
-REAL(8)   ,ALLOCATABLE :: C6AB(:,:,:,:,:)  !(NSP,NSP,MXC,MXC,3)
-REAL(8)                :: R0AB(4465)
-CONTAINS
-!      ..1.........2.........3.........4.........5.........6.........7.........8
-       FUNCTION LIN(I1,I2) RESULT(RES)
-!      *************************************************************************
-!      ** LIN FUNCTION MAP UPPER DIAGONAL MATRIX UNTO VECTOR (DIAGONAL IS IN) **
-!      *************************************************************************
-       IMPLICIT NONE
-       INTEGER(4), INTENT(IN) :: I1,I2
-       INTEGER(4) :: RES, MAXI,MINI
-!      *************************************************************************
-       MAXI=MAX(I1,I2)
-       MINI=MIN(I1,I2)
-       RES=MINI+MAXI*(MAXI-1)/2 
-       END FUNCTION !NO RETURN
-END MODULE DFTD3_MODULE
+REAL(8)   ,PARAMETER   :: ALP6=14.D0
+REAL(8)   ,PARAMETER   :: ALP8=16.D0
+INTEGER(4),PARAMETER   :: MAXELEM=94
+INTEGER(4),PARAMETER   :: MAXREF=5
+REAL(8)                :: R0AB(4465)         ! ANGSTROM, SET BY DFTD3_INIR0AB
+!== SPECIES DATA ===============================================================
+INTEGER(4)             :: NSP=0
+INTEGER(4),ALLOCATABLE :: IZSP(:)            !(NSP) ATOMIC NUMBER
+INTEGER(4),ALLOCATABLE :: NREF(:)            !(NSP) #(C6 REFERENCES)
+REAL(8)   ,ALLOCATABLE :: RCOVSP(:)          !(NSP) K2*R_COV [BOHR]
+REAL(8)   ,ALLOCATABLE :: QSP(:)             !(NSP) C8=3*C6*QSP(A)*QSP(B)
+REAL(8)   ,ALLOCATABLE :: R0SP(:,:)          !(NSP,NSP) R0AB [BOHR]
+REAL(8)   ,ALLOCATABLE :: C6REF(:,:,:,:,:)   !(NSP,NSP,MAXREF,MAXREF,3)
+!== RESULT OF THE LAST GEOMETRY ================================================
+LOGICAL(4)             :: TCACHE=.FALSE.
+INTEGER(4)             :: NATC=0
+REAL(8)                :: RBASC(3,3)
+REAL(8)   ,ALLOCATABLE :: RPOSC(:,:)         !(3,NATC)
+REAL(8)   ,ALLOCATABLE :: FC(:,:)            !(3,NATC) FORCES
+REAL(8)                :: EC                 ! ENERGY [HARTREE]
+REAL(8)                :: DEDEPSC(3,3)       ! DE/D(STRAIN) [HARTREE]
+END MODULE DISP_MODULE
 !
-!........1.........2.........3.........4.........5.........6.........7.........8
 MODULE PARSC6_MODULE
-  INTEGER(4),ALLOCATABLE :: MXCALL(:) !:(MXE) 
+  INTEGER(4),ALLOCATABLE :: MXCALL(:) !:(MXE)
   REAL(8)   ,ALLOCATABLE :: C6ABALL(:,:,:,:,:) !;(MXE,MXE,MAXC,MAXC,3)
 END MODULE PARSC6_MODULE
 !
 !      ..1.........2.........3.........4.........5.........6.........7.........8
-       SUBROUTINE VDW$SETL4(ID,VAL) 
-!      *************************************************************************
-!      *************************************************************************
-       USE DFTD3_MODULE, ONLY:TON,TE63,IMAG
-       USE STRINGS_MODULE
+       SUBROUTINE DISP$SETL4(ID,VAL)
+       USE DISP_MODULE, ONLY : TON
        IMPLICIT NONE
        CHARACTER(*),INTENT(IN) :: ID
-       LOGICAL     ,INTENT(IN) :: VAL
+       LOGICAL(4)  ,INTENT(IN) :: VAL
 !      *************************************************************************
-       IF(+ID.EQ.'ON') THEN
-         TON=VAL  !SWITCH MODULE ON
-       ELSE IF(+ID.EQ.'E63') THEN
-        TE63=VAL !CALCULATE 3RD ORDER E?
-       ELSE IF(+ID.EQ.'PERIODIC') THEN
-        IF(.NOT.VAL)IMAG=0 !NO PERIODIC IMAGES
+       IF(ID.EQ.'ON') THEN
+         TON=VAL
        ELSE
          CALL ERROR$MSG('ID NOT RECOGNIZED')
          CALL ERROR$CHVAL('ID',ID)
-         CALL ERROR$STOP('VDW$SETL4')
+         CALL ERROR$STOP('DISP$SETL4')
        END IF
        RETURN
        END
 !
 !      ..1.........2.........3.........4.........5.........6.........7.........8
-       SUBROUTINE VDW$GETL4(ID,VAL)
-!      *************************************************************************
-!      *************************************************************************
-       USE DFTD3_MODULE, ONLY:TON,TINI
-       USE STRINGS_MODULE
+       SUBROUTINE DISP$GETL4(ID,VAL)
+       USE DISP_MODULE, ONLY : TON
        IMPLICIT NONE
-       CHARACTER(*),INTENT(IN) :: ID
-       LOGICAL     ,INTENT(OUT) :: VAL
-!      **************************************************************************
-       IF(+ID.EQ.'ON') THEN
+       CHARACTER(*),INTENT(IN)  :: ID
+       LOGICAL(4)  ,INTENT(OUT) :: VAL
+!      *************************************************************************
+       IF(ID.EQ.'ON') THEN
          VAL=TON
-       ELSE IF(+ID.EQ.'INIT') THEN
-         VAL=TINI
        ELSE
          CALL ERROR$MSG('ID NOT RECOGNIZED')
-         CALL ERROR$CHVAL(TRIM(ID),ID)
-         CALL ERROR$STOP('VDW$GETL4')
+         CALL ERROR$CHVAL('ID',ID)
+         CALL ERROR$STOP('DISP$GETL4')
        END IF
        RETURN
        END
 !
 !      ..1.........2.........3.........4.........5.........6.........7.........8
-       SUBROUTINE VDW$SETCH(ID,VAL)
-!      *************************************************************************
-!      *************************************************************************
-       USE DFTD3_MODULE, ONLY : FUNCTIONAL
-       USE STRINGS_MODULE
+       SUBROUTINE DISP$SETCH(ID,VAL)
+       USE DISP_MODULE, ONLY : METHOD,FUNCREQ,TPAR
        IMPLICIT NONE
        CHARACTER(*),INTENT(IN) :: ID
        CHARACTER(*),INTENT(IN) :: VAL
 !      *************************************************************************
-       IF(+ID.EQ.'FUNCTIONAL') THEN
-         FUNCTIONAL=VAL
+       IF(ID.EQ.'METHOD') THEN
+         IF(VAL.NE.'D3ZERO'.AND.VAL.NE.'D3BJ'.AND.VAL.NE.'D4') THEN
+           CALL ERROR$MSG('METHOD MUST BE D3ZERO, D3BJ OR D4')
+           CALL ERROR$CHVAL('METHOD',VAL)
+           CALL ERROR$STOP('DISP$SETCH')
+         END IF
+#IF DEFINED(CPPVAR_DFTD4)
+#ELSE
+         IF(VAL.EQ.'D4') THEN
+           CALL ERROR$MSG('METHOD=D4 NEEDS THE DFTD4 LIBRARY, NOT IN THIS BUILD')
+           CALL ERROR$MSG('REBUILD WITH -DCPPVAR_DFTD4 IN CPPFLAGS AND -LDFTD4 IN LIBS')
+           CALL ERROR$STOP('DISP$SETCH')
+         END IF
+#ENDIF
+         METHOD=VAL
+       ELSE IF(ID.EQ.'FUNCTIONAL') THEN
+         FUNCREQ=VAL
        ELSE
          CALL ERROR$MSG('ID NOT RECOGNIZED')
-         CALL ERROR$CHVAL(TRIM(ID),ID)
-         CALL ERROR$STOP('DFTD3$SETCH')
+         CALL ERROR$CHVAL('ID',ID)
+         CALL ERROR$STOP('DISP$SETCH')
+       END IF
+       TPAR=.FALSE.
+       RETURN
+       END
+!
+!      ..1.........2.........3.........4.........5.........6.........7.........8
+       SUBROUTINE DISP$SETR8(ID,VAL)
+!      *************************************************************************
+!      **  S6, S8, SR6, SR8, A1 AND A2 [BOHR] OVERRIDE THE PARAMETER SET.     **
+!      **  RCUT AND CNCUT [BOHR] ARE THE PAIR AND COORDINATION-NUMBER CUTOFFS.**
+!      *************************************************************************
+       USE DISP_MODULE
+       IMPLICIT NONE
+       CHARACTER(*),INTENT(IN) :: ID
+       REAL(8)     ,INTENT(IN) :: VAL
+!      *************************************************************************
+       IF(ID.EQ.'S6') THEN
+         US6=VAL
+       ELSE IF(ID.EQ.'S8') THEN
+         US8=VAL
+       ELSE IF(ID.EQ.'SR6') THEN
+         USR6=VAL
+       ELSE IF(ID.EQ.'SR8') THEN
+         USR8=VAL
+       ELSE IF(ID.EQ.'A1') THEN
+         UA1=VAL
+       ELSE IF(ID.EQ.'A2') THEN
+         UA2=VAL
+       ELSE IF(ID.EQ.'S9') THEN
+         US9=VAL
+       ELSE IF(ID.EQ.'RCUT') THEN
+         IF(VAL.LE.0.D0) THEN
+           CALL ERROR$MSG('RCUT MUST BE POSITIVE')
+           CALL ERROR$STOP('DISP$SETR8')
+         END IF
+         RCUT2=VAL**2
+       ELSE IF(ID.EQ.'CNCUT') THEN
+         IF(VAL.LE.0.D0) THEN
+           CALL ERROR$MSG('CNCUT MUST BE POSITIVE')
+           CALL ERROR$STOP('DISP$SETR8')
+         END IF
+         CNCUT2=VAL**2
+       ELSE
+         CALL ERROR$MSG('ID NOT RECOGNIZED')
+         CALL ERROR$CHVAL('ID',ID)
+         CALL ERROR$STOP('DISP$SETR8')
+       END IF
+       TPAR=.FALSE.
+       TCACHE=.FALSE.
+       RETURN
+       END
+!
+!      ..1.........2.........3.........4.........5.........6.........7.........8
+       SUBROUTINE DISP_PARTABLE(NAME,METHOD,TFOUND,S6,S8,SR6,A1,A2,DOI)
+!      *************************************************************************
+!      **  PUBLISHED D3 PARAMETERS. EVERY ENTRY IS THE SAME IN VASP 6.4      **
+!      **  (WHERE VASP HAS IT) AND IN S-DFTD3 1.7. A2 IS IN BOHR.            **
+!      *************************************************************************
+       IMPLICIT NONE
+       CHARACTER(*),INTENT(IN)  :: NAME
+       CHARACTER(*),INTENT(IN)  :: METHOD
+       LOGICAL(4)  ,INTENT(OUT) :: TFOUND
+       REAL(8)     ,INTENT(OUT) :: S6,S8,SR6,A1,A2
+       CHARACTER(*),INTENT(OUT) :: DOI
+!      *************************************************************************
+       TFOUND=.TRUE.
+       S6=1.D0
+       S8=0.D0
+       SR6=1.D0
+       A1=0.D0
+       A2=0.D0
+       DOI=' '
+       IF(METHOD.EQ.'D3BJ') THEN
+         SELECT CASE(NAME)
+         CASE('PBE')
+           A1=0.4289D0;  S8=0.7875D0;  A2=4.4407D0;  DOI='10.1002/jcc.21759'
+         CASE('PBE0')
+           A1=0.4145D0;  S8=1.2177D0;  A2=4.8593D0;  DOI='10.1002/jcc.21759'
+         CASE('HSE06')
+           A1=0.383D0;   S8=2.310D0;   A2=5.685D0;   DOI='10.1021/jp501237c'
+         CASE('REVPBE')
+           A1=0.5238D0;  S8=2.3550D0;  A2=3.5016D0;  DOI='10.1002/jcc.21759'
+         CASE('RPBE')
+           A1=0.1820D0;  S8=0.8318D0;  A2=4.0094D0;  DOI='10.1002/jcc.21759'
+         CASE('PBESOL')
+           A1=0.4466D0;  S8=2.9491D0;  A2=6.1742D0;  DOI='10.1039/c0cp02984j'
+         CASE('SCAN')
+           A1=0.5380D0;  S8=0.0000D0;  A2=5.4200D0;  DOI='10.1103/PhysRevB.94.115144'
+         CASE('R2SCAN')
+           A1=0.49484001D0; S8=0.78981345D0; A2=5.73083694D0; DOI='10.1063/5.0041008'
+         CASE DEFAULT
+           TFOUND=.FALSE.
+         END SELECT
+       ELSE IF(METHOD.EQ.'D4') THEN
+!        == DFTD4 4.3, PARAMETERS.TOML, BJ-EEQ-ATM (PBE ALSO VASP'S DEFAULT) ===
+         SELECT CASE(NAME)
+         CASE('PBE')
+           S8=0.95948085D0; A1=0.38574991D0; A2=4.80688534D0; DOI='10.1063/1.5090222'
+         CASE('PBE0')
+           S8=1.20065498D0; A1=0.40085597D0; A2=5.02928789D0; DOI='10.1063/1.5090222'
+         CASE('HSE06')
+           S8=1.19528249D0; A1=0.38663183D0; A2=5.19133469D0; DOI='DFTD4 4.3 TABLE'
+         CASE('REVPBE')
+           S8=1.74676530D0; A1=0.53634900D0; A2=3.07261485D0; DOI='10.1063/1.5090222'
+         CASE('RPBE')
+           S8=1.31183787D0; A1=0.46169493D0; A2=3.15711757D0; DOI='10.1063/1.5090222'
+         CASE('PBESOL')
+           S8=1.71885698D0; A1=0.47901421D0; A2=5.96771589D0; DOI='DFTD4 4.3 TABLE'
+         CASE('SCAN')
+           S8=1.46126056D0; A1=0.62930855D0; A2=6.31284039D0; DOI='10.1063/1.5090222'
+         CASE('R2SCAN')
+           S8=0.60187490D0; A1=0.51559235D0; A2=5.77342911D0; DOI='10.1063/5.0041008'
+         CASE DEFAULT
+           TFOUND=.FALSE.
+         END SELECT
+       ELSE IF(METHOD.EQ.'D3ZERO') THEN
+         SELECT CASE(NAME)
+         CASE('PBE')
+           SR6=1.217D0;  S8=0.722D0;   DOI='10.1063/1.3382344'
+         CASE('PBE0')
+           SR6=1.287D0;  S8=0.928D0;   DOI='10.1063/1.3382344'
+         CASE('HSE06')
+           SR6=1.129D0;  S8=0.109D0;   DOI='10.1021/jp501237c'
+         CASE('REVPBE')
+           SR6=0.923D0;  S8=1.010D0;   DOI='10.1063/1.3382344'
+         CASE('RPBE')
+           SR6=0.872D0;  S8=0.514D0;   DOI='10.1063/1.3382344'
+         CASE('PBESOL')
+           SR6=1.345D0;  S8=0.612D0;   DOI='10.1039/c0cp02984j'
+         CASE('SCAN')
+           SR6=1.324D0;  S8=0.000D0;   DOI='10.1103/PhysRevB.94.115144'
+         CASE DEFAULT
+           TFOUND=.FALSE.
+         END SELECT
+       ELSE
+         TFOUND=.FALSE.
        END IF
        RETURN
        END
 !
 !      ..1.........2.........3.........4.........5.........6.........7.........8
-       SUBROUTINE VDW$REPORT(NFIL)
+       SUBROUTINE DISP_RESOLVE()
 !      *************************************************************************
+!      **  CHOOSES THE PARAMETER SET. FUNCTIONAL='AUTO' TAKES IT FROM THE     **
+!      **  EXCHANGE-CORRELATION SETTINGS:                                     **
+!      **    TYPE PBE, RPBE, REVPBE, PBESOL       -> THAT FUNCTIONAL          **
+!      **    TYPE SCAN, R2SCAN WITH TSCANDELOC=T  -> SCAN, R2SCAN             **
+!      **    !FOCK AEXX=0.25 ON PBE, MU=0         -> PBE0                     **
+!      **    !FOCK AEXX=0.25 ON PBE, HFSCREEN=0.2 -> HSE06                    **
+!      **    ONSITE HYBRID (!NTBO, PBE0R/SCAN0R)  -> ITS BASE FUNCTIONAL      **
+!      **  THE ONSITE HYBRIDS ACT ONLY INSIDE THE AUGMENTATION SPHERES, SO    **
+!      **  THE LONG-RANGE BEHAVIOUR THAT D3 CORRECTS IS THAT OF THE BASE      **
+!      **  FUNCTIONAL. VALUES GIVEN IN THE INPUT OVERRIDE THE SET.            **
 !      *************************************************************************
-       USE DFTD3_MODULE, ONLY:TON,TE63,FUNCTIONAL,IMAG,RMAX
+       USE DISP_MODULE
        IMPLICIT NONE
-       INTEGER(8),INTENT(IN) :: NFIL
+       INTEGER(4)    :: ITYPE
+       LOGICAL(4)    :: TFOCK,TLMTO,TDELOC,TFOUND,TMISS
+       REAL(8)       :: AEXX,MU
+       REAL(8)       :: TS6,TS8,TSR6,TA1,TA2
+       CHARACTER(16) :: BASE
+       CHARACTER(32) :: DOI
+       REAL(8)   ,PARAMETER :: MUHSE06=0.2D0*0.529177210903D0 ! 0.2/A IN 1/BOHR
+!      *************************************************************************
+       PARSET=FUNCREQ
+       PARSRC='REQUESTED IN THE INPUT'
+       IF(FUNCREQ.EQ.'AUTO') THEN
+         CALL DFT$GETI4('TYPE',ITYPE)
+         CALL FOCK$GETL4('ON',TFOCK)
+         CALL LMTO$GETL4('ON',TLMTO)
+         CALL POTENTIAL$GETL4('TSCANDELOC',TDELOC)
+         BASE='NONE'
+         IF(ITYPE.EQ.10) BASE='PBE'
+         IF(ITYPE.EQ.11) BASE='RPBE'
+         IF(ITYPE.EQ.13) BASE='REVPBE'
+         IF(ITYPE.EQ.14) BASE='PBESOL'
+         IF(ITYPE.EQ.21.AND.TDELOC) BASE='SCAN'
+         IF(ITYPE.EQ.22.AND.TDELOC) BASE='R2SCAN'
+         PARSET=BASE
+         PARSRC='FROM THE FUNCTIONAL'
+         IF(TFOCK) THEN
+           CALL FOCK$GETR8('AEXX',AEXX)
+           CALL FOCK$GETR8('MU',MU)
+           PARSET='NONE'
+           IF(BASE.EQ.'PBE'.AND.ABS(AEXX-0.25D0).LT.1.D-8) THEN
+             IF(MU.EQ.0.D0) PARSET='PBE0'
+             IF(ABS(MU-MUHSE06).LT.1.D-6) PARSET='HSE06'
+           END IF
+           PARSRC='FROM THE FOCK HYBRID'
+         ELSE IF(TLMTO) THEN
+           PARSRC='BASE FUNCTIONAL OF THE ONSITE HYBRID'
+         END IF
+       END IF
+!
+!      == PUBLISHED SET, THEN THE VALUES GIVEN IN THE INPUT ===================
+       CALL DISP_PARTABLE(PARSET,METHOD,TFOUND,TS6,TS8,TSR6,TA1,TA2,DOI)
+       IF(TFOUND) PARSRC=TRIM(PARSRC)//', DOI '//TRIM(DOI)
+       S6=TS6
+       S8=TS8
+       SR6=TSR6
+       SR8=1.D0
+       A1=TA1
+       A2=TA2
+       IF(US6.NE.UNSET) S6=US6
+       IF(US8.NE.UNSET) S8=US8
+       IF(USR6.NE.UNSET) SR6=USR6
+       IF(USR8.NE.UNSET) SR8=USR8
+       IF(UA1.NE.UNSET) A1=UA1
+       IF(UA2.NE.UNSET) A2=UA2
+       S9=1.D0
+       IF(US9.NE.UNSET) S9=US9
+       IF(.NOT.TFOUND) THEN
+         IF(METHOD.EQ.'D3BJ'.OR.METHOD.EQ.'D4') THEN
+           TMISS=(US8.EQ.UNSET.OR.UA1.EQ.UNSET.OR.UA2.EQ.UNSET)
+         ELSE
+           TMISS=(US8.EQ.UNSET.OR.USR6.EQ.UNSET)
+         END IF
+         IF(TMISS) THEN
+           CALL ERROR$MSG('NO PUBLISHED PARAMETERS FOR THIS FUNCTIONAL')
+           CALL ERROR$MSG('GIVE THEM IN !CONTROL!DFT!DISPERSION:')
+           IF(METHOD.EQ.'D3BJ'.OR.METHOD.EQ.'D4') THEN
+             CALL ERROR$MSG('S8, A1 AND A2 [BOHR] (S6 DEFAULTS TO 1)')
+           ELSE
+             CALL ERROR$MSG('S8 AND SR6 (S6 AND SR8 DEFAULT TO 1)')
+           END IF
+           CALL ERROR$MSG('OR SELECT A SET WITH FUNCTIONAL=')
+           CALL ERROR$CHVAL('PARAMETER SET',PARSET)
+           CALL ERROR$CHVAL('METHOD',METHOD)
+           CALL ERROR$STOP('DISP_RESOLVE')
+         END IF
+         PARSRC='GIVEN IN THE INPUT'
+       ELSE IF(US6.NE.UNSET.OR.US8.NE.UNSET.OR.USR6.NE.UNSET.OR.USR8.NE.UNSET &
+     &     .OR.UA1.NE.UNSET.OR.UA2.NE.UNSET.OR.US9.NE.UNSET) THEN
+         PARSRC=TRIM(PARSRC)//', CHANGED IN THE INPUT'
+       END IF
+       TPAR=.TRUE.
+       RETURN
+       END
+!
+!      ..1.........2.........3.........4.........5.........6.........7.........8
+       SUBROUTINE DISP_SPECIES()
+!      *************************************************************************
+!      **  ATOMIC NUMBERS OF THE SPECIES FROM THE SETUPS                      **
+!      *************************************************************************
+       IMPLICIT NONE
+       INTEGER(4)             :: NSP1,ISP
+       INTEGER(4),ALLOCATABLE :: IZ(:)
+       REAL(8)                :: AEZ
+!      *************************************************************************
+       CALL SETUP$GETI4('NSP',NSP1)
+       ALLOCATE(IZ(NSP1))
+       DO ISP=1,NSP1
+         CALL SETUP$ISELECT(ISP)
+         CALL SETUP$GETR8('AEZ',AEZ)
+         CALL SETUP$UNSELECT()
+         IZ(ISP)=NINT(AEZ)
+         IF(ABS(AEZ-REAL(IZ(ISP),KIND=8)).GT.1.D-6) THEN
+           CALL ERROR$MSG('D3 IS DEFINED FOR ELEMENTS Z=1...94 ONLY')
+           CALL ERROR$MSG('(NO FRACTIONAL OR DUMMY ATOMS)')
+           CALL ERROR$I4VAL('SPECIES',ISP)
+           CALL ERROR$R8VAL('Z',AEZ)
+           CALL ERROR$STOP('DISP_SPECIES')
+         END IF
+       ENDDO
+       CALL DISP_SPECIESZ(NSP1,IZ)
+       DEALLOCATE(IZ)
+       RETURN
+       END
+!
+!      ..1.........2.........3.........4.........5.........6.........7.........8
+       SUBROUTINE DISP_SPECIESZ(NSP1,IZIN)
+!      *************************************************************************
+!      **  REFERENCE DATA OF THE SPECIES IN ATOMIC UNITS                      **
+!      *************************************************************************
+       USE DISP_MODULE
+       USE PARSC6_MODULE, ONLY : MXCALL,C6ABALL
+       IMPLICIT NONE
+       INTEGER(4),INTENT(IN) :: NSP1
+       INTEGER(4),INTENT(IN) :: IZIN(NSP1)
+       INTEGER(4)          :: ISP,JSP,IZ,JZ,MXE,MAXC,KK
+       REAL(8)             :: ANGSTROM
+!      == <R4>/<R2> (PBE0/DEF2-QZVP), USED AS SQRT(0.5*R2R4*SQRT(Z)) ===========
+       REAL(8),PARAMETER   :: R2R4(MAXELEM)=(/ &
+     &  8.0589D0, 3.4698D0,29.0974D0,14.8517D0,11.8799D0, 7.8715D0, 5.5588D0, &
+     &  4.7566D0, 3.8025D0, 3.1036D0,26.1552D0,17.2304D0,17.7210D0,12.7442D0, &
+     &  9.5361D0, 8.1652D0, 6.7463D0, 5.6004D0,29.2012D0,22.3934D0,19.0598D0, &
+     & 16.8590D0,15.4023D0,12.5589D0,13.4788D0,12.2309D0,11.2809D0,10.5569D0, &
+     & 10.1428D0, 9.4907D0,13.4606D0,10.8544D0, 8.9386D0, 8.1350D0, 7.1251D0, &
+     &  6.1971D0,30.0162D0,24.4103D0,20.3537D0,17.4780D0,13.5528D0,11.8451D0, &
+     & 11.0355D0,10.1997D0, 9.5414D0, 9.0061D0, 8.6417D0, 8.9975D0,14.0834D0, &
+     & 11.8333D0,10.0179D0, 9.3844D0, 8.4110D0, 7.5152D0,32.7622D0,27.5708D0, &
+     & 23.1671D0,21.6003D0,20.9615D0,20.4562D0,20.1010D0,19.7475D0,19.4828D0, &
+     & 15.6013D0,19.2362D0,17.4717D0,17.8321D0,17.4237D0,17.1954D0,17.1631D0, &
+     & 14.5716D0,15.8758D0,13.8989D0,12.4834D0,11.4421D0,10.2671D0, 8.3549D0, &
+     &  7.8496D0, 7.3278D0, 7.4820D0,13.5124D0,11.6554D0,10.0959D0, 9.7340D0, &
+     &  8.8584D0, 8.0125D0,29.8135D0,26.3157D0,19.1885D0,15.8542D0,16.1305D0, &
+     & 15.6161D0,15.1226D0,16.1576D0 /)
+!      == COVALENT RADII [A], PYYKKO AND ATSUMI, CHEM. EUR. J. 15, 188 (2009),==
+!      == METALS REDUCED BY 10 %, SCALED BY K2 BELOW                         ==
+       REAL(8),PARAMETER   :: RCOV(MAXELEM)=(/ &
+     &  0.32D0, 0.46D0, 1.20D0, 0.94D0, 0.77D0, 0.75D0, 0.71D0, 0.63D0, 0.64D0, &
+     &  0.67D0, 1.40D0, 1.25D0, 1.13D0, 1.04D0, 1.10D0, 1.02D0, 0.99D0, 0.96D0, &
+     &  1.76D0, 1.54D0, 1.33D0, 1.22D0, 1.21D0, 1.10D0, 1.07D0, 1.04D0, 1.00D0, &
+     &  0.99D0, 1.01D0, 1.09D0, 1.12D0, 1.09D0, 1.15D0, 1.10D0, 1.14D0, 1.17D0, &
+     &  1.89D0, 1.67D0, 1.47D0, 1.39D0, 1.32D0, 1.24D0, 1.15D0, 1.13D0, 1.13D0, &
+     &  1.08D0, 1.15D0, 1.23D0, 1.28D0, 1.26D0, 1.26D0, 1.23D0, 1.32D0, 1.31D0, &
+     &  2.09D0, 1.76D0, 1.62D0, 1.47D0, 1.58D0, 1.57D0, 1.56D0, 1.55D0, 1.51D0, &
+     &  1.52D0, 1.51D0, 1.50D0, 1.49D0, 1.49D0, 1.48D0, 1.53D0, 1.46D0, 1.37D0, &
+     &  1.31D0, 1.23D0, 1.18D0, 1.16D0, 1.11D0, 1.12D0, 1.13D0, 1.32D0, 1.30D0, &
+     &  1.30D0, 1.36D0, 1.31D0, 1.38D0, 1.42D0, 2.01D0, 1.81D0, 1.67D0, 1.58D0, &
+     &  1.52D0, 1.53D0, 1.54D0, 1.55D0 /)
+!      *************************************************************************
+       CALL CONSTANTS$GET('ANGSTROM',ANGSTROM)
+       NSP=NSP1
+       IF(ALLOCATED(IZSP)) DEALLOCATE(IZSP,NREF,RCOVSP,QSP,R0SP,C6REF)
+       ALLOCATE(IZSP(NSP),NREF(NSP),RCOVSP(NSP),QSP(NSP),R0SP(NSP,NSP))
+       ALLOCATE(C6REF(NSP,NSP,MAXREF,MAXREF,3))
+       DO ISP=1,NSP
+         IZ=IZIN(ISP)
+         IF(IZ.LT.1.OR.IZ.GT.MAXELEM) THEN
+           CALL ERROR$MSG('D3 IS DEFINED FOR ELEMENTS Z=1...94 ONLY')
+           CALL ERROR$I4VAL('SPECIES',ISP)
+           CALL ERROR$I4VAL('Z',IZ)
+           CALL ERROR$STOP('DISP_SPECIESZ')
+         END IF
+         IZSP(ISP)=IZ
+         RCOVSP(ISP)=K2*RCOV(IZ)*ANGSTROM
+         QSP(ISP)=SQRT(0.5D0*R2R4(IZ)*SQRT(REAL(IZ,KIND=8)))
+       ENDDO
+       CALL DFTD3_INIR0AB()
+       CALL PARSC6_GETDATA(MXE,MAXC)
+       DO ISP=1,NSP
+         IZ=IZSP(ISP)
+         NREF(ISP)=MXCALL(IZ)
+         DO JSP=1,NSP
+           JZ=IZSP(JSP)
+           KK=MIN(IZ,JZ)+MAX(IZ,JZ)*(MAX(IZ,JZ)-1)/2
+           R0SP(ISP,JSP)=R0AB(KK)*ANGSTROM
+           C6REF(ISP,JSP,:,:,:)=C6ABALL(IZ,JZ,:,:,:)
+         ENDDO
+       ENDDO
+       DEALLOCATE(C6ABALL,MXCALL)
+       TSPECIES=.TRUE.
+       RETURN
+       END
+!
+!      ..1.........2.........3.........4.........5.........6.........7.........8
+       SUBROUTINE DISP_C6(ISP,JSP,CNI,CNJ,C6,DC6I,DC6J)
+!      *************************************************************************
+!      **  C6(CN_I,CN_J) AND ITS DERIVATIVES WITH RESPECT TO CN_I AND CN_J    **
+!      *************************************************************************
+       USE DISP_MODULE, ONLY : NREF,C6REF,K3
+       IMPLICIT NONE
+       INTEGER(4),INTENT(IN)  :: ISP,JSP
+       REAL(8)   ,INTENT(IN)  :: CNI,CNJ
+       REAL(8)   ,INTENT(OUT) :: C6,DC6I,DC6J
+       INTEGER(4)             :: IA,IB
+       REAL(8)                :: C6R,CNA,CNB,DIST,WGT,RSAVE,C6MEM
+       REAL(8)                :: ZSUM,NSUM,DZI,DNI,DZJ,DNJ
+!      *************************************************************************
+       C6MEM=-1.D99
+       RSAVE=1.D99
+       ZSUM=0.D0
+       NSUM=0.D0
+       DZI=0.D0
+       DNI=0.D0
+       DZJ=0.D0
+       DNJ=0.D0
+       DO IA=1,NREF(ISP)
+         DO IB=1,NREF(JSP)
+           C6R=C6REF(ISP,JSP,IA,IB,1)
+           IF(C6R.LE.0.D0) CYCLE
+           CNA=C6REF(ISP,JSP,IA,IB,2)
+           CNB=C6REF(ISP,JSP,IA,IB,3)
+           DIST=(CNA-CNI)**2+(CNB-CNJ)**2
+           IF(DIST.LT.RSAVE) THEN
+             RSAVE=DIST
+             C6MEM=C6R
+           END IF
+           WGT=EXP(-K3*DIST)
+           ZSUM=ZSUM+C6R*WGT
+           NSUM=NSUM+WGT
+           DZI=DZI+C6R*WGT*2.D0*K3*(CNA-CNI)
+           DNI=DNI+WGT*2.D0*K3*(CNA-CNI)
+           DZJ=DZJ+C6R*WGT*2.D0*K3*(CNB-CNJ)
+           DNJ=DNJ+WGT*2.D0*K3*(CNB-CNJ)
+         ENDDO
+       ENDDO
+       IF(NSUM.GT.1.D-99) THEN
+         C6=ZSUM/NSUM
+         DC6I=(DZI*NSUM-DNI*ZSUM)/NSUM**2
+         DC6J=(DZJ*NSUM-DNJ*ZSUM)/NSUM**2
+       ELSE
+         C6=C6MEM
+         DC6I=0.D0
+         DC6J=0.D0
+       END IF
+       RETURN
+       END
+!
+!      ..1.........2.........3.........4.........5.........6.........7.........8
+       SUBROUTINE DISP_NIMAGES(RBAS,RMAX,NIMG)
+!      *************************************************************************
+!      **  NUMBER OF CELLS ALONG EACH LATTICE VECTOR THAT COVERS A SPHERE OF  **
+!      **  RADIUS RMAX AROUND ANY POINT OF THE CELL                           **
+!      *************************************************************************
+       IMPLICIT NONE
+       REAL(8)   ,INTENT(IN)  :: RBAS(3,3)
+       REAL(8)   ,INTENT(IN)  :: RMAX
+       INTEGER(4),INTENT(OUT) :: NIMG(3)
+       REAL(8)                :: B(3,3),VOL
+       INTEGER(4)             :: I
+!      *************************************************************************
+       B(1,1)=RBAS(2,2)*RBAS(3,3)-RBAS(3,2)*RBAS(2,3)
+       B(2,1)=RBAS(3,2)*RBAS(1,3)-RBAS(1,2)*RBAS(3,3)
+       B(3,1)=RBAS(1,2)*RBAS(2,3)-RBAS(2,2)*RBAS(1,3)
+       B(1,2)=RBAS(2,3)*RBAS(3,1)-RBAS(3,3)*RBAS(2,1)
+       B(2,2)=RBAS(3,3)*RBAS(1,1)-RBAS(1,3)*RBAS(3,1)
+       B(3,2)=RBAS(1,3)*RBAS(2,1)-RBAS(2,3)*RBAS(1,1)
+       B(1,3)=RBAS(2,1)*RBAS(3,2)-RBAS(3,1)*RBAS(2,2)
+       B(2,3)=RBAS(3,1)*RBAS(1,2)-RBAS(1,1)*RBAS(3,2)
+       B(3,3)=RBAS(1,1)*RBAS(2,2)-RBAS(2,1)*RBAS(1,2)
+       VOL=ABS(DOT_PRODUCT(RBAS(:,1),B(:,1)))
+       DO I=1,3
+!        == |B(:,I)|/VOL IS THE INVERSE SPACING OF THE LATTICE PLANES I =====
+         NIMG(I)=INT(RMAX*SQRT(SUM(B(:,I)**2))/VOL)+1
+       ENDDO
+       RETURN
+       END
+!
+!      ..1.........2.........3.........4.........5.........6.........7.........8
+       SUBROUTINE DISP_D3(NAT,RBAS,R,ISPECIES,E,F,DEDEPS)
+!      *************************************************************************
+!      **  D3 ENERGY, FORCES AND STRAIN DERIVATIVE DE/DEPS(I,J)               **
+!      **    E = - SUM_PAIRS SUM_T W [ S6 C6 F6(R)/R^6 + S8 C8 F8(R)/R^8 ]    **
+!      **  OVER ATOM PAIRS A<=B AND LATTICE TRANSLATIONS T WITH R < RCUT,     **
+!      **  W=1 FOR A<B AND W=1/2 FOR THE IMAGES OF ONE ATOM (T.NE.0),         **
+!      **  C8 = 3 C6 Q_A Q_B, C6 = C6(CN_A,CN_B).                             **
+!      **  ZERO DAMPING: F_N = 1/(1+6 (SR_N R0AB/R)^ALPHA_N), ALPHA=14,16     **
+!      **  BJ DAMPING:   R^N F_N(R)/R^N -> 1/(R^N + (A1 SQRT(3 Q_A Q_B)+A2)^N)**
+!      **  THE FORCES CONTAIN THE DERIVATIVE OF C6 THROUGH THE COORDINATION   **
+!      **  NUMBERS CN_A = SUM_(B,T) 1/(1+EXP(-K1 (RCOV_A+RCOV_B)/R - 1)).     **
+!      *************************************************************************
+       USE DISP_MODULE
+       IMPLICIT NONE
+       INTEGER(4),INTENT(IN)  :: NAT
+       REAL(8)   ,INTENT(IN)  :: RBAS(3,3)
+       REAL(8)   ,INTENT(IN)  :: R(3,NAT)
+       INTEGER(4),INTENT(IN)  :: ISPECIES(NAT)
+       REAL(8)   ,INTENT(OUT) :: E
+       REAL(8)   ,INTENT(OUT) :: F(3,NAT)
+       REAL(8)   ,INTENT(OUT) :: DEDEPS(3,3)
+       LOGICAL(4)             :: TBJ
+       INTEGER(4)             :: NIMG(3),IAT,JAT,ISP,JSP,I1,I2,I3,I,J
+       REAL(8)                :: CN(NAT),DEDCN(NAT),GRAD(3,NAT)
+       REAL(8)   ,ALLOCATABLE :: C6P(:,:),DC6P(:,:)
+       REAL(8)                :: D(3),D0(3),R2,RR,R6,R8,RCO,EX,CNT,DCDR
+       REAL(8)                :: C6,DC6I,DC6J,Q2,R0,RBJ6,RBJ8,W,H,HSUM,DHDR
+       REAL(8)                :: X6,X8,DMP6,DMP8,T6,T8,G(3)
+!      *************************************************************************
+       TBJ=(METHOD.EQ.'D3BJ')
+       E=0.D0
+       GRAD(:,:)=0.D0
+       DEDEPS(:,:)=0.D0
+!
+!      ==========================================================================
+!      ==  COORDINATION NUMBERS                                               ==
+!      ==========================================================================
+       CALL DISP_NIMAGES(RBAS,SQRT(CNCUT2),NIMG)
+       CN(:)=0.D0
+       DO IAT=1,NAT
+         ISP=ISPECIES(IAT)
+         DO JAT=1,NAT
+           JSP=ISPECIES(JAT)
+           RCO=RCOVSP(ISP)+RCOVSP(JSP)
+           D0(:)=R(:,JAT)-R(:,IAT)
+           DO I1=-NIMG(1),NIMG(1)
+             DO I2=-NIMG(2),NIMG(2)
+               DO I3=-NIMG(3),NIMG(3)
+                 IF(IAT.EQ.JAT.AND.I1.EQ.0.AND.I2.EQ.0.AND.I3.EQ.0) CYCLE
+                 D(:)=D0(:)+RBAS(:,1)*REAL(I1,KIND=8)+RBAS(:,2)*REAL(I2,KIND=8) &
+     &                     +RBAS(:,3)*REAL(I3,KIND=8)
+                 R2=D(1)**2+D(2)**2+D(3)**2
+                 IF(R2.GT.CNCUT2) CYCLE
+                 RR=SQRT(R2)
+                 CN(IAT)=CN(IAT)+1.D0/(1.D0+EXP(-K1*(RCO/RR-1.D0)))
+               ENDDO
+             ENDDO
+           ENDDO
+         ENDDO
+       ENDDO
+!
+!      ==========================================================================
+!      ==  C6 OF EVERY ATOM PAIR. DC6P(A,B) = DC6_AB/DCN_A. FOR A=B IT HOLDS  ==
+!      ==  THE DERIVATIVE WITH RESPECT TO BOTH ARGUMENTS, WHICH ARE CN_A.     ==
+!      ==========================================================================
+       ALLOCATE(C6P(NAT,NAT))
+       ALLOCATE(DC6P(NAT,NAT))
+       DO IAT=1,NAT
+         DO JAT=IAT,NAT
+           CALL DISP_C6(ISPECIES(IAT),ISPECIES(JAT),CN(IAT),CN(JAT),C6,DC6I,DC6J)
+           C6P(IAT,JAT)=C6
+           C6P(JAT,IAT)=C6
+           IF(IAT.EQ.JAT) THEN
+             DC6P(IAT,IAT)=DC6I+DC6J
+           ELSE
+             DC6P(IAT,JAT)=DC6I
+             DC6P(JAT,IAT)=DC6J
+           END IF
+         ENDDO
+       ENDDO
+!
+!      ==========================================================================
+!      ==  PAIR ENERGY AND ITS EXPLICIT DISTANCE DERIVATIVE                    ==
+!      ==========================================================================
+       CALL DISP_NIMAGES(RBAS,SQRT(RCUT2),NIMG)
+       DEDCN(:)=0.D0
+       DO IAT=1,NAT
+         ISP=ISPECIES(IAT)
+         DO JAT=IAT,NAT
+           JSP=ISPECIES(JAT)
+           C6=C6P(IAT,JAT)
+           Q2=QSP(ISP)*QSP(JSP)
+           R0=R0SP(ISP,JSP)
+           RBJ6=(A1*SQRT(3.D0*Q2)+A2)**6
+           RBJ8=(A1*SQRT(3.D0*Q2)+A2)**8
+           W=1.D0
+           IF(IAT.EQ.JAT) W=0.5D0
+           HSUM=0.D0
+           D0(:)=R(:,JAT)-R(:,IAT)
+           DO I1=-NIMG(1),NIMG(1)
+             DO I2=-NIMG(2),NIMG(2)
+               DO I3=-NIMG(3),NIMG(3)
+                 IF(IAT.EQ.JAT.AND.I1.EQ.0.AND.I2.EQ.0.AND.I3.EQ.0) CYCLE
+                 D(:)=D0(:)+RBAS(:,1)*REAL(I1,KIND=8)+RBAS(:,2)*REAL(I2,KIND=8) &
+     &                     +RBAS(:,3)*REAL(I3,KIND=8)
+                 R2=D(1)**2+D(2)**2+D(3)**2
+                 IF(R2.GT.RCUT2) CYCLE
+                 RR=SQRT(R2)
+                 R6=R2**3
+                 R8=R6*R2
+                 IF(TBJ) THEN
+                   T6=1.D0/(R6+RBJ6)
+                   T8=1.D0/(R8+RBJ8)
+                   H=-(S6*T6+S8*3.D0*Q2*T8)
+                   DHDR=6.D0*S6*R2*R2*RR*T6**2+24.D0*S8*Q2*R6*RR*T8**2
+                 ELSE
+                   X6=(SR6*R0/RR)**ALP6
+                   X8=(SR8*R0/RR)**ALP8
+                   DMP6=1.D0/(1.D0+6.D0*X6)
+                   DMP8=1.D0/(1.D0+6.D0*X8)
+                   H=-(S6*DMP6/R6+S8*3.D0*Q2*DMP8/R8)
+                   DHDR=-(S6*DMP6/(R6*RR)*(ALP6*(1.D0-DMP6)-6.D0) &
+     &                   +S8*3.D0*Q2*DMP8/(R8*RR)*(ALP8*(1.D0-DMP8)-8.D0))
+                 END IF
+                 HSUM=HSUM+W*H
+                 G(:)=W*C6*DHDR*D(:)/RR
+                 GRAD(:,JAT)=GRAD(:,JAT)+G(:)
+                 GRAD(:,IAT)=GRAD(:,IAT)-G(:)
+                 DO J=1,3
+                   DO I=1,3
+                     DEDEPS(I,J)=DEDEPS(I,J)+G(I)*D(J)
+                   ENDDO
+                 ENDDO
+               ENDDO
+             ENDDO
+           ENDDO
+           E=E+C6*HSUM
+           DEDCN(IAT)=DEDCN(IAT)+HSUM*DC6P(IAT,JAT)
+           IF(JAT.NE.IAT) DEDCN(JAT)=DEDCN(JAT)+HSUM*DC6P(JAT,IAT)
+         ENDDO
+       ENDDO
+       DEALLOCATE(C6P)
+       DEALLOCATE(DC6P)
+!
+!      ==========================================================================
+!      ==  DERIVATIVE THROUGH THE COORDINATION NUMBERS                        ==
+!      ==========================================================================
+       CALL DISP_NIMAGES(RBAS,SQRT(CNCUT2),NIMG)
+       DO IAT=1,NAT
+         ISP=ISPECIES(IAT)
+         IF(DEDCN(IAT).EQ.0.D0) CYCLE
+         DO JAT=1,NAT
+           JSP=ISPECIES(JAT)
+           RCO=RCOVSP(ISP)+RCOVSP(JSP)
+           D0(:)=R(:,JAT)-R(:,IAT)
+           DO I1=-NIMG(1),NIMG(1)
+             DO I2=-NIMG(2),NIMG(2)
+               DO I3=-NIMG(3),NIMG(3)
+                 IF(IAT.EQ.JAT.AND.I1.EQ.0.AND.I2.EQ.0.AND.I3.EQ.0) CYCLE
+                 D(:)=D0(:)+RBAS(:,1)*REAL(I1,KIND=8)+RBAS(:,2)*REAL(I2,KIND=8) &
+     &                     +RBAS(:,3)*REAL(I3,KIND=8)
+                 R2=D(1)**2+D(2)**2+D(3)**2
+                 IF(R2.GT.CNCUT2) CYCLE
+                 RR=SQRT(R2)
+                 EX=EXP(-K1*(RCO/RR-1.D0))
+                 CNT=1.D0/(1.D0+EX)
+                 DCDR=-CNT**2*EX*K1*RCO/R2
+                 G(:)=DEDCN(IAT)*DCDR*D(:)/RR
+                 GRAD(:,JAT)=GRAD(:,JAT)+G(:)
+                 GRAD(:,IAT)=GRAD(:,IAT)-G(:)
+                 DO J=1,3
+                   DO I=1,3
+                     DEDEPS(I,J)=DEDEPS(I,J)+G(I)*D(J)
+                   ENDDO
+                 ENDDO
+               ENDDO
+             ENDDO
+           ENDDO
+         ENDDO
+       ENDDO
+       F(:,:)=-GRAD(:,:)
+       RETURN
+       END
+!
+!      ..1.........2.........3.........4.........5.........6.........7.........8
+       SUBROUTINE DISP_D4(NAT,RBAS,R,ISPECIES,E,F,DEDEPS)
+!      *************************************************************************
+!      **  DFT-D4 ENERGY, FORCES AND DE/DEPS FROM THE DFTD4 LIBRARY. THE C    **
+!      **  INTERFACE IS USED, SO THAT ANY FORTRAN COMPILER CAN LINK THE       **
+!      **  LIBRARY. ALL QUANTITIES IN ATOMIC UNITS. THE CELL IS NEUTRAL FOR   **
+!      **  THE EEQ CHARGES, AS IN VASP.                                       **
+!      *************************************************************************
+#IF DEFINED(CPPVAR_DFTD4)
+       USE ISO_C_BINDING
+#ENDIF
+       USE DISP_MODULE, ONLY : IZSP,S6,S8,S9,A1,A2
+       IMPLICIT NONE
+       INTEGER(4),INTENT(IN)  :: NAT
+       REAL(8)   ,INTENT(IN)  :: RBAS(3,3)
+       REAL(8)   ,INTENT(IN)  :: R(3,NAT)
+       INTEGER(4),INTENT(IN)  :: ISPECIES(NAT)
+       REAL(8)   ,INTENT(OUT) :: E
+       REAL(8)   ,INTENT(OUT) :: F(3,NAT)
+       REAL(8)   ,INTENT(OUT) :: DEDEPS(3,3)
+#IF DEFINED(CPPVAR_DFTD4)
+       INTERFACE
+         FUNCTION D4NEWERROR() BIND(C,NAME='dftd4_new_error')
+           IMPORT :: C_PTR
+           TYPE(C_PTR) :: D4NEWERROR
+         END FUNCTION
+         FUNCTION D4CHECKERROR(ERR) BIND(C,NAME='dftd4_check_error')
+           IMPORT :: C_PTR,C_INT
+           TYPE(C_PTR),VALUE :: ERR
+           INTEGER(C_INT)    :: D4CHECKERROR
+         END FUNCTION
+         SUBROUTINE D4GETERROR(ERR,BUF,N) BIND(C,NAME='dftd4_get_error')
+           IMPORT :: C_PTR,C_INT,C_CHAR
+           TYPE(C_PTR),VALUE      :: ERR
+           CHARACTER(KIND=C_CHAR) :: BUF(*)
+           INTEGER(C_INT)         :: N
+         END SUBROUTINE
+         FUNCTION D4NEWSTRUCTURE(ERR,N,IZ,POS,CHARGE,LAT,PER) &
+     &            BIND(C,NAME='dftd4_new_structure')
+           IMPORT :: C_PTR,C_INT,C_DOUBLE,C_BOOL
+           TYPE(C_PTR),VALUE    :: ERR
+           INTEGER(C_INT),VALUE :: N
+           INTEGER(C_INT)       :: IZ(*)
+           REAL(C_DOUBLE)       :: POS(*)
+           REAL(C_DOUBLE)       :: CHARGE
+           REAL(C_DOUBLE)       :: LAT(*)
+           LOGICAL(C_BOOL)      :: PER(3)
+           TYPE(C_PTR)          :: D4NEWSTRUCTURE
+         END FUNCTION
+         FUNCTION D4NEWMODEL(ERR,MOL) BIND(C,NAME='dftd4_new_d4_model')
+           IMPORT :: C_PTR
+           TYPE(C_PTR),VALUE :: ERR,MOL
+           TYPE(C_PTR)       :: D4NEWMODEL
+         END FUNCTION
+         FUNCTION D4NEWPARAM(ERR,S6,S8,S9,A1,A2,ALP) &
+     &            BIND(C,NAME='dftd4_new_rational_damping')
+           IMPORT :: C_PTR,C_DOUBLE
+           TYPE(C_PTR),VALUE    :: ERR
+           REAL(C_DOUBLE),VALUE :: S6,S8,S9,A1,A2,ALP
+           TYPE(C_PTR)          :: D4NEWPARAM
+         END FUNCTION
+         SUBROUTINE D4GETDISPERSION(ERR,MOL,DISP,PAR,ENERGY,GRAD,SIGMA) &
+     &              BIND(C,NAME='dftd4_get_dispersion')
+           IMPORT :: C_PTR,C_DOUBLE
+           TYPE(C_PTR),VALUE :: ERR,MOL,DISP,PAR
+           REAL(C_DOUBLE)    :: ENERGY
+           REAL(C_DOUBLE)    :: GRAD(*)
+           REAL(C_DOUBLE)    :: SIGMA(*)
+         END SUBROUTINE
+         SUBROUTINE D4DELERROR(P) BIND(C,NAME='dftd4_delete_error')
+           IMPORT :: C_PTR
+           TYPE(C_PTR) :: P
+         END SUBROUTINE
+         SUBROUTINE D4DELSTRUCTURE(P) BIND(C,NAME='dftd4_delete_structure')
+           IMPORT :: C_PTR
+           TYPE(C_PTR) :: P
+         END SUBROUTINE
+         SUBROUTINE D4DELMODEL(P) BIND(C,NAME='dftd4_delete_model')
+           IMPORT :: C_PTR
+           TYPE(C_PTR) :: P
+         END SUBROUTINE
+         SUBROUTINE D4DELPARAM(P) BIND(C,NAME='dftd4_delete_param')
+           IMPORT :: C_PTR
+           TYPE(C_PTR) :: P
+         END SUBROUTINE
+       END INTERFACE
+       TYPE(C_PTR)            :: ERR,MOL,DISP,PAR
+       INTEGER(C_INT)         :: IZ(NAT)
+       REAL(C_DOUBLE)         :: POS(3,NAT),LAT(3,3),GRAD(3,NAT),SIGMA(3,3)
+       REAL(C_DOUBLE)         :: CHARGE,ENERGY
+       LOGICAL(C_BOOL)        :: PER(3)
+       INTEGER(4)             :: IAT
+!      *************************************************************************
+       DO IAT=1,NAT
+         IZ(IAT)=IZSP(ISPECIES(IAT))
+       ENDDO
+       POS=R
+       LAT=RBAS
+       PER=.TRUE.
+       CHARGE=0.D0
+       ERR=D4NEWERROR()
+       MOL=D4NEWSTRUCTURE(ERR,INT(NAT,C_INT),IZ,POS,CHARGE,LAT,PER)
+       CALL DISP_D4CHECK(ERR,'STRUCTURE')
+       DISP=D4NEWMODEL(ERR,MOL)
+       CALL DISP_D4CHECK(ERR,'MODEL')
+       PAR=D4NEWPARAM(ERR,REAL(S6,C_DOUBLE),REAL(S8,C_DOUBLE),REAL(S9,C_DOUBLE) &
+     &               ,REAL(A1,C_DOUBLE),REAL(A2,C_DOUBLE),16.0_C_DOUBLE)
+       CALL DISP_D4CHECK(ERR,'PARAMETERS')
+       CALL D4GETDISPERSION(ERR,MOL,DISP,PAR,ENERGY,GRAD,SIGMA)
+       CALL DISP_D4CHECK(ERR,'DISPERSION')
+       E=ENERGY
+       F=-GRAD
+       DEDEPS=SIGMA
+       CALL D4DELPARAM(PAR)
+       CALL D4DELMODEL(DISP)
+       CALL D4DELSTRUCTURE(MOL)
+       CALL D4DELERROR(ERR)
+       RETURN
+       CONTAINS
+         SUBROUTINE DISP_D4CHECK(ERR,STEP)
+           TYPE(C_PTR) ,INTENT(IN) :: ERR
+           CHARACTER(*),INTENT(IN) :: STEP
+           CHARACTER(KIND=C_CHAR)  :: BUF(512)
+           CHARACTER(512)          :: MSG
+           INTEGER(C_INT)          :: N
+           INTEGER(4)              :: I
+           IF(D4CHECKERROR(ERR).EQ.0) RETURN
+           N=512
+           BUF=' '
+           CALL D4GETERROR(ERR,BUF,N)
+           MSG=' '
+           DO I=1,512
+             IF(BUF(I).EQ.C_NULL_CHAR) EXIT
+             MSG(I:I)=BUF(I)
+           ENDDO
+           CALL ERROR$MSG('DFTD4 LIBRARY REPORTS AN ERROR')
+           CALL ERROR$CHVAL('STEP',STEP)
+           CALL ERROR$CHVAL('MESSAGE',TRIM(MSG))
+           CALL ERROR$STOP('DISP_D4')
+         END SUBROUTINE DISP_D4CHECK
+#ELSE
+       E=0.D0
+       F(:,:)=0.D0
+       DEDEPS(:,:)=0.D0
+       CALL ERROR$MSG('METHOD=D4 NEEDS THE DFTD4 LIBRARY')
+       CALL ERROR$MSG('REBUILD WITH -DCPPVAR_DFTD4 IN CPPFLAGS AND -LDFTD4 IN LIBS')
+       CALL ERROR$STOP('DISP_D4')
+#ENDIF
+       END
+!
+!      ..1.........2.........3.........4.........5.........6.........7.........8
+       SUBROUTINE DISP$APPLY()
+!      *************************************************************************
+!      **  ADDS THE DISPERSION ENERGY, FORCES AND STRESS OF THE CURRENT       **
+!      **  STRUCTURE. CALLED ONCE PER STEP AFTER THE ELECTRONIC ENERGY.       **
+!      *************************************************************************
+       USE DISP_MODULE
+       IMPLICIT NONE
+       INTEGER(4)             :: NAT,IAT
+       REAL(8)                :: RBAS(3,3),STRESS(3,3)
+       REAL(8)   ,ALLOCATABLE :: R0(:,:),FORCE(:,:)
+       INTEGER(4),ALLOCATABLE :: ISPECIES(:)
+       LOGICAL(4)             :: TNEW
 !      *************************************************************************
        IF(.NOT.TON) RETURN
-       WRITE(NFIL,FMT='(/"DFTD3 OBJECT"/15("="))')
-       WRITE(NFIL,FMT='(55("."),": ",T1,"FUNCTIONAL"'//',T58,A)')TRIM(FUNCTIONAL)
-       WRITE(NFIL,FMT='(55("."),": ",T1,"THREE PARTICLE CORRECTION?"'//',T58,A)')TE63
-       WRITE(NFIL,FMT='(55("."),": ",T1,"MAXIMUM RADIUS/R0"'//',T58,F6.3)')RMAX
-       IF(IMAG.EQ.0) THEN
-         WRITE(NFIL,FMT='("NO PERIODIC IMAGES")')
-       ELSE
-         WRITE(NFIL,FMT='("PERIODIC IMAGES INCLUDED")')
+                                   CALL TRACE$PUSH('DISP$APPLY')
+       CALL TIMING$CLOCKON('DISPERSION')
+       IF(.NOT.TPAR) CALL DISP_RESOLVE()
+       IF(.NOT.TSPECIES) CALL DISP_SPECIES()
+       CALL ATOMLIST$NATOM(NAT)
+       ALLOCATE(R0(3,NAT))
+       ALLOCATE(FORCE(3,NAT))
+       ALLOCATE(ISPECIES(NAT))
+       CALL CELL$GETR8A('T(0)',9,RBAS)
+       CALL ATOMLIST$GETR8A('R(0)',0,3*NAT,R0)
+       DO IAT=1,NAT
+         CALL ATOMLIST$GETI4('ISPECIES',IAT,ISPECIES(IAT))
+       ENDDO
+!
+!      == RECOMPUTE ONLY FOR A NEW GEOMETRY ====================================
+       TNEW=.NOT.TCACHE
+       IF(.NOT.TNEW) TNEW=(NAT.NE.NATC)
+       IF(.NOT.TNEW) TNEW=ANY(RBAS.NE.RBASC)
+       IF(.NOT.TNEW) TNEW=ANY(R0.NE.RPOSC)
+       IF(TNEW) THEN
+         IF(ALLOCATED(RPOSC)) DEALLOCATE(RPOSC,FC)
+         ALLOCATE(RPOSC(3,NAT))
+         ALLOCATE(FC(3,NAT))
+         IF(METHOD.EQ.'D4') THEN
+           CALL DISP_D4(NAT,RBAS,R0,ISPECIES,EC,FC,DEDEPSC)
+         ELSE
+           CALL DISP_D3(NAT,RBAS,R0,ISPECIES,EC,FC,DEDEPSC)
+         END IF
+         NATC=NAT
+         RBASC=RBAS
+         RPOSC=R0
+         TCACHE=.TRUE.
        END IF
+!
+!      == ENERGY, FORCES, STRESS (CELL HOLDS -DE/DEPS) =========================
+       CALL ENERGYLIST$SET('DISPERSION ENERGY',EC)
+       CALL ENERGYLIST$ADD('TOTAL ENERGY',EC)
+       CALL ATOMLIST$GETR8A('FORCE',0,3*NAT,FORCE)
+       FORCE(:,:)=FORCE(:,:)+FC(:,:)
+       CALL ATOMLIST$SETR8A('FORCE',0,3*NAT,FORCE)
+       CALL CELL$GETR8A('STRESS_I',9,STRESS)
+       STRESS(:,:)=STRESS(:,:)-DEDEPSC(:,:)
+       CALL CELL$SETR8A('STRESS_I',9,STRESS)
+       DEALLOCATE(R0)
+       DEALLOCATE(FORCE)
+       DEALLOCATE(ISPECIES)
+       CALL TIMING$CLOCKOFF('DISPERSION')
+                                   CALL TRACE$POP()
        RETURN
        END
 !
 !      ..1.........2.........3.........4.........5.........6.........7.........8
-       SUBROUTINE VDW$INTERFACE(NAT,R,E,F)
+       SUBROUTINE DISP$REPORT(NFIL)
+       USE DISP_MODULE
+       IMPLICIT NONE
+       INTEGER(4),INTENT(IN) :: NFIL
+       REAL(8)               :: ANGSTROM
 !      *************************************************************************
-!      *************************************************************************
-       IMPLICIT NONE  
-       INTEGER(4),INTENT(IN) :: NAT      ! #(ATOMS)
-       REAL(8)   ,INTENT(IN) :: R(3,NAT) ! ATOMIC POSITIONS
-       REAL(8)   ,INTENT(OUT):: E        ! ENERGY
-       REAL(8)   ,INTENT(OUT):: F(3,NAT) ! FORCES
-       INTEGER(4)            :: NPAIR 
-!      *************************************************************************
-                                            CALL TRACE$PUSH('VDW$INTERFACE')
-       NPAIR=NAT*(NAT+1)/2 
-       CALL DFTD3_INTERFACE(NAT,NPAIR,R,E,F)
-                                             CALL TRACE$POP
+       IF(.NOT.TON) RETURN
+       IF(.NOT.TPAR) CALL DISP_RESOLVE()
+       CALL CONSTANTS$GET('ANGSTROM',ANGSTROM)
+       WRITE(NFIL,FMT='()')
+       WRITE(NFIL,FMT='("DISPERSION CORRECTION")')
+       WRITE(NFIL,FMT='(21("="))')
+       IF(METHOD.EQ.'D4') THEN
+         WRITE(NFIL,FMT='(T5,"METHOD",T30,A)')'DFT-D4 (DFTD4 LIBRARY, EEQ CHARGES)'
+       ELSE IF(METHOD.EQ.'D3BJ') THEN
+         WRITE(NFIL,FMT='(T5,"METHOD",T30,A)')'DFT-D3 WITH BECKE-JOHNSON DAMPING'
+       ELSE
+         WRITE(NFIL,FMT='(T5,"METHOD",T30,A)')'DFT-D3 WITH ZERO DAMPING'
+       END IF
+       WRITE(NFIL,FMT='(T5,"PARAMETER SET",T30,A)')TRIM(PARSET)
+       WRITE(NFIL,FMT='(T5,"CHOSEN",T30,A)')TRIM(PARSRC)
+       WRITE(NFIL,FMT='(T5,"S6",T30,F12.6)')S6
+       WRITE(NFIL,FMT='(T5,"S8",T30,F12.6)')S8
+       IF(METHOD.EQ.'D3BJ'.OR.METHOD.EQ.'D4') THEN
+         WRITE(NFIL,FMT='(T5,"A1",T30,F12.6)')A1
+         WRITE(NFIL,FMT='(T5,"A2 [BOHR]",T30,F12.6)')A2
+       ELSE
+         WRITE(NFIL,FMT='(T5,"SR6",T30,F12.6)')SR6
+         WRITE(NFIL,FMT='(T5,"SR8",T30,F12.6)')SR8
+       END IF
+       IF(METHOD.EQ.'D4') THEN
+         WRITE(NFIL,FMT='(T5,"S9 (THREE-BODY)",T30,F12.6)')S9
+         WRITE(NFIL,FMT='(T5,"CUTOFFS",T30,A)')'DFTD4 LIBRARY DEFAULTS (AS IN VASP)'
+       ELSE
+         WRITE(NFIL,FMT='(T5,"PAIR CUTOFF [A]",T30,F12.4)')SQRT(RCUT2)/ANGSTROM
+         WRITE(NFIL,FMT='(T5,"CN CUTOFF [A]",T30,F12.4)')SQRT(CNCUT2)/ANGSTROM
+         WRITE(NFIL,FMT='(T5,"THREE-BODY TERM",T30,A)')'NOT INCLUDED (AS IN VASP)'
+       END IF
        RETURN
-       END 
-!
-! ..........................................................................
-  SUBROUTINE DFTD3_INITIALIZE(NSP)
-  USE DFTD3_MODULE
-  USE CONSTANTS_MODULE
-  USE PARSC6_MODULE  !PROVIDES: C6ABALL(MXE,MXE,MAXC,MAXC,3),MXCALL(MXE)
-  IMPLICIT NONE
-  INTEGER(4), INTENT(IN) :: NSP
-  INTEGER(4) :: ISP,JSP, MXE, KK
-  REAL(8) :: AEZ,BEZ, ANG !CONVERSION FACTORS C6FAC, SVAR??
-  REAL(8), ALLOCATABLE :: R2R4ALL(:), RCOVALL(:) 
-                        !:(MXE)       :(MXE)  TMP ARRAYS
-! **************************************************************************
-                       CALL TRACE$PUSH('DFTD3_INITIALIZE')
-  CALL CONSTANTS$GET('ANGSTROM',ANG) 
-!
-! ==========================================================================
-! === COPY RCOV DATA FOR USED SPECIES AND CONVERT TO AU                       ===
-! ==========================================================================
-  CALL DFTD3_INIR0AB()
-  ALLOCATE(RCUTAB(NSP,NSP)) !RCUTAB NOT RELATED TO RCOV
-  DO ISP=1,NSP
-    CALL SETUP$ISELECT(ISP)
-    CALL SETUP$GETR8('AEZ',AEZ) !FORMER CALL SETUP$AEZ(ISP,AEZ) 
-    CALL SETUP$UNSELECT()
-IF(TPRINT)WRITE(*,FMT='("AEZ OF ISP ",F10.5,I2)')AEZ,ISP
-    DO JSP=1,ISP
-      CALL SETUP$ISELECT(JSP)
-      CALL SETUP$GETR8('AEZ',BEZ) !FORMER  CALL SETUP$AEZ(JSP,BEZ) 
-      CALL SETUP$UNSELECT()
-      KK=LIN(NINT(AEZ),NINT(BEZ))
-!     KK=NINT(AEZ)*(NINT(AEZ)-1)/2+NINT(BEZ) 
-!     IF(NINT(BEZ).GT.NINT(AEZ)) KK=NINT(BEZ)*(NINT(BEZ)-1)/2+NINT(AEZ)
-      RCUTAB(ISP,JSP)=R0AB(KK)*ANG 
-      RCUTAB(JSP,ISP)=RCUTAB(ISP,JSP)
-    ENDDO
-  ENDDO 
-IF(TPRINT)WRITE(*,FMT='("RCUT OF ALL SPECIES PAIRS ",6F10.5)')RCUTAB(:,:)
-!
-! ==========================================================================
-! === COPY DATA FOR USED SPECIES FROM PARS INTO MXC AND C6AB             ===
-! ==========================================================================
-  CALL PARSC6_GETDATA(MXE,MAXC)
-  ALLOCATE(C6AB(NSP,NSP,MAXC,MAXC,3),MXC(NSP))
-  DO ISP=1,NSP
-    CALL SETUP$ISELECT(ISP)
-    CALL SETUP$GETR8('AEZ',AEZ) !FORMER CALL SETUP$AEZ(ISP,AEZ) 
-    CALL SETUP$UNSELECT()
-    MXC(ISP)=MXCALL(NINT(AEZ))
-    DO JSP=1,NSP
-      CALL SETUP$ISELECT(JSP)
-      CALL SETUP$GETR8('AEZ',BEZ) !FORMER CALL SETUP$AEZ(JSP,BEZ) 
-      CALL SETUP$UNSELECT()
-      C6AB(ISP,JSP,:,:,:)=C6ABALL(NINT(AEZ),NINT(BEZ),:,:,:)
-    ENDDO
-  ENDDO
-  DEALLOCATE(C6ABALL,MXCALL)
-IF(TPRINT)WRITE(*,FMT='("C6 FOR ALL SPECIES PAIRS ",6F10.5)')C6AB(:,:,:,:,1)
-!
-! ==========================================================================
-! === SET ATOMIC <R^2>/<R^4>, PBE0/DEF2-QZVP VALUES, IN AU?!             ===
-! === SCALE BY SQRT(Z), SQRT IS ALSO GLOBALLY CLOSE TO OPTIMUM           ===
-! === WITH FACTOR 0.5 THIS YIELDS REASONABLE C8 FOR HE, NE, AR.          ===
-! === FOR LARGER Z, C8 BECOMES TOO LARGE WHICH EFFECTIVELY MIMICS        ===
-! === HIGHER R^N TERMS NEGLECTED DUE TO STABILITY REASONS                ===
-! ==========================================================================
-  ALLOCATE(R2R4ALL(MXE),R2R4(NSP)) 
-  R2R4ALL=(/ 8.0589, 3.4698, 29.0974, 14.8517, 11.8799, 7.8715,  5.5588,&
-        &  4.7566,  3.8025,  3.1036, 26.1552, 17.2304, 17.7210, 12.7442,&
-        &  9.5361,  8.1652,  6.7463,  5.6004, 29.2012, 22.3934, 19.0598,&
-        & 16.8590, 15.4023, 12.5589, 13.4788, 12.2309, 11.2809, 10.5569,&
-        & 10.1428,  9.4907, 13.4606, 10.8544,  8.9386,  8.1350,  7.1251,&
-        &  6.1971, 30.0162, 24.4103, 20.3537, 17.4780, 13.5528, 11.8451,&
-        & 11.0355, 10.1997,  9.5414,  9.0061,  8.6417,  8.9975, 14.0834,&
-        & 11.8333, 10.0179,  9.3844,  8.4110,  7.5152, 32.7622, 27.5708,&
-        & 23.1671, 21.6003, 20.9615, 20.4562, 20.1010, 19.7475, 19.4828,&
-        & 15.6013, 19.2362, 17.4717, 17.8321, 17.4237, 17.1954, 17.1631,&
-        & 14.5716, 15.8758, 13.8989, 12.4834, 11.4421, 10.2671,  8.3549,&
-        &  7.8496,  7.3278,  7.4820, 13.5124, 11.6554, 10.0959,  9.7340,&
-        &  8.8584,  8.0125, 29.8135, 26.3157, 19.1885, 15.8542, 16.1305,&
-        & 15.6161, 15.1226, 16.1576 /)
-!
-! STORE ONLY DATA FOR USED SPECIES, AS SQRT BECAUSE THE GEOM. AV. IS TAKEN
-  DO ISP=1,NSP
-    CALL SETUP$ISELECT(ISP)
-    CALL SETUP$GETR8('AEZ',AEZ) !FORMER CALL SETUP$AEZ(ISP,AEZ) 
-    CALL SETUP$UNSELECT()
-    IF(NINT(AEZ).GT.MXE) STOP
-    R2R4(ISP)=SQRT(0.5*R2R4ALL(NINT(AEZ))*SQRT(AEZ)) !DIMENSION OF R, IN BOHR!
-  ENDDO
-  DEALLOCATE(R2R4ALL)
-IF(TPRINT)WRITE(*,FMT='("SCALED R2R4 OF ALL SPECIES ",6F10.5)')R2R4(:)
-!
-! ==========================================================================
-! === SET COVALENT RADII, SCALE AND CONVERT TO AU, DATA FROM             ===
-! === PYYKKO AND ATSUMI, CHEM. EUR. J. 15, 2009, 188-197                 ===
-! === VALUES FOR METALS DECREASED BY 10 %                                ===
-! ==========================================================================
-  ALLOCATE(RCOVALL(MXE),RCOV(NSP)) !RCUTAB NOT RELATED TO RCOV
-  RCOVALL=(/0.32, 0.46, 1.20, 0.94, 0.77, 0.75, 0.71, 0.63, 0.64, 0.67,&
-          & 1.40, 1.25, 1.13, 1.04, 1.10, 1.02, 0.99, 0.96, 1.76, 1.54,&
-          & 1.33, 1.22, 1.21, 1.10, 1.07, 1.04, 1.00, 0.99, 1.01, 1.09,&
-          & 1.12, 1.09, 1.15, 1.10, 1.14, 1.17, 1.89, 1.67, 1.47, 1.39,&
-          & 1.32, 1.24, 1.15, 1.13, 1.13, 1.08, 1.15, 1.23, 1.28, 1.26,&
-          & 1.26, 1.23, 1.32, 1.31, 2.09, 1.76, 1.62, 1.47, 1.58, 1.57,&
-          & 1.56, 1.55, 1.51, 1.52, 1.51, 1.50, 1.49, 1.49, 1.48, 1.53,&
-          & 1.46, 1.37, 1.31, 1.23, 1.18, 1.16, 1.11, 1.12, 1.13, 1.32,&
-          & 1.30, 1.30, 1.36, 1.31, 1.38, 1.42, 2.01, 1.81, 1.67, 1.58,&
-          & 1.52, 1.53, 1.54, 1.55 /)
-!
-! STORE ONLY DATA FOR USED SPECIES, SCALED AND CONVERTED TO AU
-  DO ISP=1,NSP
-    CALL SETUP$ISELECT(ISP)
-    CALL SETUP$GETR8('AEZ',AEZ) !FORMER CALL SETUP$AEZ(ISP,AEZ) 
-    CALL SETUP$UNSELECT()
-    RCOV(ISP)=K2*RCOVALL(NINT(AEZ))*ANG 
-  ENDDO
-  DEALLOCATE(RCOVALL)
-IF(TPRINT)WRITE(*,FMT='("K2*RCOV OF ALL SPECIES ",F10.5)')RCOV(:)
+       END
 !
 ! **************************************************************************
-! *** SET PARAMETERS AND SCALING FACTORS                                 ***
+! *** REFERENCE TABLES                                                   ***
 ! **************************************************************************
-  S6=1.0D0
-PRINT*,'FUNC ',FUNCTIONAL
-  SELECT CASE (FUNCTIONAL)
-   CASE ('PBE')
-        RS6=1.217
-        S18=0.722
-   CASE ('REVPBE')
-        RS6=0.923
-        S18=1.010
-   CASE ("PBE0")
-        RS6=1.278
-        S18=0.928
-   CASE ("HF")
-        RS6=1.158
-        S18=1.746
-   CASE ("B-LYP")
-        RS6=1.094
-        S18=1.682
-   CASE ("B-P")
-        RS6=1.139
-        S18=1.683
-   CASE ("B97-D")
-        RS6=0.892
-        S18=0.909
-   CASE ("PBESOL")
-        RS6=1.320
-        S18=0.581
-   CASE ("RPBE")
-        RS6=0.872
-        S18=0.514
-   CASE ("TPSS")
-        RS6=1.166
-        S18=1.105
-   CASE ("B3-LYP")
-        RS6=1.261
-        S18=1.703
-   CASE ("PW6B95")
-        RS6=1.532
-        S18=0.862
-   CASE ("TPSS0")
-        RS6=1.252
-        S18=1.242
-   CASE ("B2-PLYP")
-        RS6=1.332
-        S18=1.000
-        S6=0.5
-   CASE ("PWPB95")
-        RS6=1.598
-        S18=0.833
-        S6=0.5
-   CASE ("B2GP-PLYP")
-        RS6=1.438
-        S18=0.761
-        S6=0.4
-   CASE ("PTPSS")
-        RS6=1.45
-        S18=0.85
-        S6=0.5
-   CASE DEFAULT
-        CALL ERROR$MSG('FUNCTIONAL NOT RECOGNIZED')
-        CALL ERROR$CHVAL(TRIM(FUNCTIONAL),FUNCTIONAL)
-        CALL ERROR$STOP('DFTD3_INITIALIZE')
-  END SELECT
-!
-  TINI=.TRUE.
-                       CALL TRACE$POP
-  RETURN
-  END SUBROUTINE
-!
-! **************************************************************************
-! *** MAIN VDW ROUTINE                                                   ***
-! **************************************************************************
-  SUBROUTINE DFTD3_INTERFACE(NAT,NPAIR,R,E,F)
-  USE DFTD3_MODULE
-  IMPLICIT NONE  
-  INTEGER(4),INTENT(IN) :: NAT, NPAIR  !NO. ATOMS, PAIRS
-  REAL(8)   ,INTENT(IN) :: R(3,NAT) !POSITIONS
-  REAL(8)   ,INTENT(OUT):: E, F(3,NAT) !ENERGY, FORCES
-  INTEGER(4) :: NSP,ISP,JSP,KSP, IT1,IT2,IT3,IT4,IT5,IT6, IJ,IK,JK,IL,JL,KL,&
-              & IAT,JAT,KAT,LAT, IJCOMP(NPAIR) !PAIR IJ COMPUTED 
-  REAL(8) :: SRCOV, D, DR(3), RBAS(3,3),& !DISTANCES / COORDINATES
-           & E1, F1,F2, FIJ(3),FIK(3),FJK(3),FIL(3),FJL(3),FKL(3),& !ENERGY AND FORCES 
-           & CN(NAT), DCN(NPAIR),& ! 'COORDINATION NUMBERS' OF ALL ATOMS + GRADIENTS
-           & DAMP, DDAMP, R2R4AB, C6, DC6(2), R0, DRIJ(NPAIR,3),& ! VARIOUS QUANTITIES
-           & CC6IJ(NPAIR), DCC6IJ(NPAIR,2), R2(3), C9, RCP !FOR 3RD ORDER TERMS
-  REAL(8) :: FCN(3,NAT) !USEFULL FOR SMALL NUMBERS???
-! ..........................................................................
-  E=0.D0
-  F(:,:)=0.D0
-  FCN(:,:)=0.D0
-  IF(.NOT.TON) RETURN
-                       CALL TRACE$PUSH('DFTD3_INTERFACE')
-! *** INITIALIZE DFTD3: ALLOCATE AND FILL PARAMETER ARRAYS *****************
-  CALL SETUP$GETI4('NSP',NSP)
-  IF(.NOT.TINI) CALL DFTD3_INITIALIZE(NSP) 
-!
-! ===  SET RBAS IF PERIODIC IMAGES CONSIDERED                            ===
-  IF(IMAG.GT.0)CALL CELL$GETR8A('T(0)',9,RBAS)
-!
-! ==========================================================================
-! === CALCULATE COORDINATION NUMBERS + DERIVATIVES & SHORTEST DISTANCES  ===
-! ==========================================================================
-  CN=0.D0
-  DCN=0.D0 
-  DRIJ=0.D0
-  IJCOMP=0
-  DO IAT=1,NAT-1
-    CALL ATOMLIST$GETI4('ISPECIES',IAT,ISP) 
-    DO JAT=IAT,NAT  
-      CALL ATOMLIST$GETI4('ISPECIES',JAT,JSP) 
-      R0=RCUTAB(ISP,JSP)
-      DR(:)=R(:,IAT)-R(:,JAT)
-      CALL SHIFTR(RBAS,DR) !SET TO NEAREST NEIGHBOUR (CAN BE 0)
-      D=SQRT(SUM(DR**2))
-      IF(D.GT.RMAX*R0) CYCLE  !SKIP IF PAIR TOO FAR APART
-      IJ=LIN(IAT,JAT)
-      DRIJ(IJ,:)=DR !STORE FOR LATER
-      IJCOMP(IJ)=1  !PAIR NOT IDENTICAL & WITHIN RANGE -> CALCULATE
-      SRCOV=RCOV(ISP)+RCOV(JSP)
-      DO IT1=-IMAG,IMAG !ADD MIRROR IMAGES TO CN
-        DO IT2=-IMAG,IMAG
-          DO IT3=-IMAG,IMAG
-            D=SQRT(SUM((DR(:)+MATMUL(RBAS(:,:),REAL((/IT1,IT2,IT3/),KIND=8)))**2))
-            IF(D.GT.RMAX*R0) CYCLE  !SKIP IF PAIR TOO FAR APART
-            CALL GETDAMP(D,SRCOV,DAMP,DDAMP)
-            CN(IAT)=CN(IAT)+DAMP !ADD TO BOTH ATOMS
-            CN(JAT)=CN(JAT)+DAMP 
-            DCN(IJ)=DCN(IJ)+DDAMP !ADD (SHORTEST) DIRECTION LATER
-          ENDDO 
-        ENDDO 
-      ENDDO
-    ENDDO
-  ENDDO
-IF(TPRINT)WRITE(*,FMT='("CN OF ALL ATOMS ",6F10.5)')CN(:)
-!
-! ==========================================================================
-! ===  NOW CALCULATE TOTAL ENERGY & FORCE OF PAIRS                       ===
-! ==========================================================================
-  CC6IJ=0.D0
-  DCC6IJ=0.D0
-  DO IAT=1,NAT
-    CALL ATOMLIST$GETI4('ISPECIES',IAT,ISP) 
-    DO JAT=IAT,NAT
-      CALL ATOMLIST$GETI4('ISPECIES',JAT,JSP) 
-      IJ=LIN(IAT,JAT)
-      IF(IJCOMP(IJ).EQ.0) CYCLE  !DO NOT COMPUTE PAIR
-      CALL GETC6(ISP,JSP,CN(IAT),CN(JAT),C6,DC6)
-IF(TPRINT)WRITE(*,FMT='("C6,DC6(2) ",2I3,5F10.5)')ISP,JSP,CN(IAT),CN(JAT),C6,DC6
-!     *** STORE C6, DC6 FOR E63 IF CALCULATED ******
-      IF(TE63) THEN
-        CC6IJ(IJ)=SQRT(C6) 
-        DCC6IJ(IJ,:)=0.5*DC6(:) !DCC6<-DCC6/CC6; DC6<-DC6/C6!
-      ENDIF
-!     **********************************************
-      R2R4AB=R2R4(ISP)*R2R4(JSP)
-      R0=RCUTAB(ISP,JSP)
-      DO IT1=-IMAG,IMAG !ADD SUPERCELL IMAGES
-        DO IT2=-IMAG,IMAG
-          DO IT3=-IMAG,IMAG
-            DR(:)=DRIJ(IJ,:)+MATMUL(RBAS(:,:),REAL((/IT1,IT2,IT3/),KIND=8)) 
-            D=SQRT(SUM(DR(:)**2)) !CAN BE 0!
-            IF(D.GT.RMAX*R0.OR.D.LT.1.E-6) CYCLE  !SKIP IF PAIR TOO FAR APART, OR TOO CLOSE
-            CALL DFTD3_PAIR(D,R0,C6,R2R4AB,E1,F1)
-!     ***** WRITE TO STDOUT FOR CHECK ***********************
-IF(TPRINT)WRITE(*,FMT='("PAIR(-POS) VDW-ENERGY AND -FORCE OF ATOMS ",2I3,2E10.3)')IAT,JAT,E1,F1
-            E=E+E1
-            DR=DR/D
-            F(:,IAT)=F(:,IAT)-F1*DR(:) !ADD DIRECTION, IF I=J THEN F=0;)
-            F(:,JAT)=F(:,JAT)+F1*DR(:)
-            IF(IT1.EQ.0.AND.IT2.EQ.0.AND.IT3.EQ.0) THEN !ONLY 1 OF J IMAGES!
-              DO KAT=1,NAT !EFFECTIVE 3 PARTICLE FORCE FROM CNS: SMALL=>NO IMAGES
-                IK=LIN(IAT,KAT)
-                FIK=0.D0 !FORCE FROM EIJ BY MOVING KAT VIA CN(IAT)
-                IF(IJCOMP(IK).EQ.1) THEN  !DO COMPUTE PAIR
-                  DR(:)=DRIJ(IK,:)
-                  D=SQRT(SUM(DR(:)**2)) !CAN BE 0!
-                  IF(D.GT.1.E-6)FIK(:)=E1*DC6(1)*DCN(IK)*DR(:)/D
-!IF(IAT.EQ.4.AND.KAT.EQ.5)PRINT*,'IK',FIK(3), E1,DC6(1), DCN(IK), DR(3), D
-                ENDIF
-                JK=LIN(JAT,KAT)
-                FJK=0.D0 !FORCE FROM EIJ BY MOVING KAT VIA CN(JAT)
-                IF(IJCOMP(JK).EQ.1) THEN  !DO COMPUTE PAIR
-                  DR(:)=DRIJ(JK,:)
-                  D=SQRT(SUM(DR(:)**2)) !CAN BE 0!
-                  IF(D.GT.1.E-6)FJK(:)=E1*DC6(2)*DCN(JK)*DR(:)/D 
-!IF(JAT.EQ.5.AND.KAT.EQ.4)PRINT*,'JK',FJK(3), E1,DC6(2), DCN(JK), DR(3), D
-                ENDIF
-!       ***** WRITE TO STDOUT FOR CHECK ***********************
-IF(TPRINT)WRITE(*,FMT='("PAIR(-CN) VDW-FORCE OF ATOMS ",3I3,2E10.3)')& 
-               &IAT,JAT,KAT,SQRT(SUM(FIK**2)),SQRT(SUM(FJK**2))
-                FCN(:,KAT)=FCN(:,KAT)+FIK(:)+FJK(:)  
-                FCN(:,JAT)=FCN(:,JAT)-FJK(:) !SUM OF ALL FORCES SHOULD BE 0
-                FCN(:,IAT)=FCN(:,IAT)-FIK(:)
-              ENDDO !KAT
-            ENDIF !SELECT IMAGE
-          ENDDO !IT3
-        ENDDO !IT2
-      ENDDO !IT1
-    ENDDO !JAT
-  ENDDO !IAT
-IF(TPRINT) WRITE(*,FMT='("TOTAL PAIR VDW-ENERGY ",F10.5)')E
-  DO IAT=1,NAT
-IF(TPRINT) WRITE(*,FMT='("TOTPAIR VDW-FORCE(POS/CN)4ATOM ",I3,2F10.5)')IAT,SQRT(SUM(F(:,IAT)**2)),SQRT(SUM(FCN(:,IAT)**2))
-  ENDDO
-  F(:,:) = F(:,:) + FCN(:,:)
-  FCN(:,:)=0.D0
-      
-! ==========================================================================
-! === CALCULATE E63 NON-ADDITIVE THIRD-ORDER ENERGY USING AVERAGED C6    ===
-! === BEWARE: PERIODIC ATOM CHAINS POSSIBLE, E63 SMALL ANYHOW.           ===
-! ==========================================================================
-  IF (TE63) THEN 
-    DO IAT=1,NAT
-      CALL ATOMLIST$GETI4('ISPECIES',IAT,ISP) 
-      DO JAT=IAT,NAT
-        CALL ATOMLIST$GETI4('ISPECIES',JAT,JSP) 
-        IJ=LIN(IAT,JAT)
-        IF(IJCOMP(IJ).EQ.0) CYCLE !SKIP PAIR
-        DO IT1=-IMAG,IMAG !ADD SUPERCELL IMAGES
-        DO IT2=-IMAG,IMAG
-        DO IT3=-IMAG,IMAG
-          R2(1)=SUM((DRIJ(IJ,:)+MATMUL(RBAS(:,:),REAL((/IT1,IT2,IT3/),KIND=8)))**2) !0?
-          IF(R2(1).GT.(RMAX*R0)**2.OR.R2(1).LT.1.E-10) CYCLE  !SKIP IF PAIR TOO FAR APART
-          DO KAT=JAT,NAT !TAKE ALL COMBINATIONS OF POSSIBLE PAIRS PRECISELY ONCE
-            CALL ATOMLIST$GETI4('ISPECIES',KAT,KSP) 
-            IK=LIN(IAT,KAT)
-            JK=LIN(JAT,KAT) !ALSO RESET R0?!
-            IF((IJCOMP(IK)*IJCOMP(JK)).EQ.0) CYCLE !SKIP PAIRS FOR SPEEDUP
-            DO IT4=-IMAG,IMAG !ADD SUPERCELL IMAGES
-            DO IT5=-IMAG,IMAG
-            DO IT6=-IMAG,IMAG
-              R2(2)=SUM((DRIJ(IK,:)+MATMUL(RBAS(:,:),REAL((/IT4,IT5,IT6/),KIND=8)))**2) !0?
-              IF(R2(2).GT.(RMAX*R0)**2.OR.R2(2).LT.1.E-10) CYCLE  !SKIP IF PAIR TOO FAR APART
-              R2(3)=SUM((DRIJ(JK,:)&
-                  &+MATMUL(RBAS(:,:),REAL((/IT4-IT1,IT5-IT2,IT6-IT3/),KIND=8)))**2) !0? 
-              IF(R2(3).GT.(RMAX*R0)**2.OR.R2(3).LT.1.E-10) CYCLE  !SKIP IF PAIR TOO FAR APART
-!             PROPER R0?
-!             R2=(/ SUM(DRIJ(IJ,:)**2), SUM(DRIJ(IK,:)**2), SUM(DRIJ(JK,:)**2) /)      
-              C9= CC6IJ(IJ) * CC6IJ(IK) * CC6IJ(JK)  !CN DEPENDENT, MAKES O(NAT^4) FORCE!
-              RCP= RCUTAB(ISP,JSP) * RCUTAB(ISP,KSP) * RCUTAB(JSP,KSP) 
-              CALL DFTD3_E63(R2,C9,RCP,E1,F1,F2) 
-              E=E+E1
-              FIJ(:)= (F2+F1/R2(1))*DRIJ(IJ,:) 
-              FIK(:)= (F2+F1/R2(2))*DRIJ(IK,:) 
-              FJK(:)= (F2+F1/R2(3))*DRIJ(JK,:) 
-!         ***** WRITE TO STDOUT FOR CHECK ***********************
-IF(TPRINT)WRITE(*,FMT='("TRIPLE(-POS) VDW-ENERGY AND -FORCE OF ATOMS ",3I3,4F10.5)')& 
- &IAT,JAT,KAT,E1,SQRT(SUM(FIJ(:)**2)),SQRT(SUM(FIK(:)**2)),SQRT(SUM(FJK(:)**2)) 
-              FCN(:,IAT)= FCN(:,IAT) - FIJ(:) - FIK(:) 
-              FCN(:,JAT)= FCN(:,JAT) - FJK(:) + FIJ(:)
-              FCN(:,KAT)= FCN(:,KAT) + FIK(:) + FJK(:) 
-              IF(IT1.EQ.0.AND.IT2.EQ.0.AND.IT3.EQ.0) THEN !ONLY 1 OF IMAGES & NO SELF-TERMS
-                DO LAT=1,NAT !ONLY FEW ATOMS WITHIN RANGE & SIMPLE NUMERICS, SMALL
-                  IL=LIN(IAT,LAT)
-                  FIL=0.D0
-                  IF(IJCOMP(IL).EQ.1) THEN  !DO COMPUTE PAIR
-                    DR(:)=DRIJ(IL,:)
-                    D=SQRT(SUM(DR(:)**2))
-                    IF(D.GT.1.E-6)FIL(:)= E1*(DCC6IJ(IJ,1) + DCC6IJ(IK,1))*DCN(IL)*DR(:)/D
-                  ENDIF
-                  JL=LIN(JAT,LAT)
-                  FJL=0.D0
-                  IF(IJCOMP(JL).EQ.1) THEN  !DO COMPUTE PAIR
-                    DR(:)=DRIJ(JL,:)
-                    D=SQRT(SUM(DR(:)**2))
-                    IF(D.GT.1.E-6)FJL(:)= E1*(DCC6IJ(IJ,2) + DCC6IJ(JK,1))*DCN(JL)*DR(:)/D
-                  ENDIF
-                  KL=LIN(KAT,LAT)
-                  FKL=0.D0
-                  IF(IJCOMP(KL).EQ.1) THEN  !DO COMPUTE PAIR
-                    DR(:)=DRIJ(KL,:)
-                    D=SQRT(SUM(DR(:)**2))
-                    IF(D.GT.1.E-6)FKL(:)= E1*(DCC6IJ(IK,2) + DCC6IJ(JK,2))*DCN(KL)*DR(:)/D
-                  ENDIF
-!           ***** WRTIE TO STDOUT FOR CHECK ***********************
-IF(TPRINT)WRITE(*,FMT='("TRIPLE(-CN) VDW-FORCE OF ATOMS ",4I3,3F10.5)')IAT,JAT,KAT,LAT,& 
- &SQRT(SUM(FIL(:)**2)),SQRT(SUM(FJL(:)**2)),SQRT(SUM(FKL(:)**2))
-                FCN(:,LAT)= FCN(:,LAT) + FIL(:) + FJL(:) + FKL(:)
-                FCN(:,KAT)= FCN(:,KAT) - FKL(:) !SUM OF ALL FORCES SHOULD BE 0.
-                FCN(:,JAT)= FCN(:,JAT) - FJL(:)  
-                FCN(:,IAT)= FCN(:,IAT) - FIL(:) 
-                ENDDO 
-              ENDIF
-            ENDDO !IT6
-            ENDDO
-            ENDDO
-          ENDDO !KAT
-        ENDDO !IT3
-        ENDDO
-        ENDDO
-      ENDDO !JAT
-    ENDDO !IAT
-  ENDIF !TE63
-  DO IAT=1,NAT
-    F(:,IAT) = F(:,IAT) + FCN(:,IAT)
-IF(TPRINT) WRITE(*,FMT='("TOTAL VDW-FORCE OF ATOM ",I3,3F10.5)')IAT,F(:,IAT)
-  ENDDO
-                       CALL TRACE$POP
-  RETURN
-  END SUBROUTINE
-
-! ********************************************************************
-! ** CALCULATE ENERGY AND GRADIENT OF PAIRWISE TERM                ***
-! ********************************************************************
-  SUBROUTINE DFTD3_PAIR(D,R0,C6,R2R4AB,E,GRAD)
-  USE DFTD3_MODULE, ONLY:RS18,ALP,RS6,S6,S18,RMAX
-  IMPLICIT NONE
-  REAL(8), INTENT(IN)  :: D, R0, C6, R2R4AB
-  REAL(8), INTENT(OUT) :: E, GRAD
-  REAL(8), PARAMETER   :: RS8=RS18, ALP8=ALP+2.
-  REAL(8)              :: DAMP6, DAMP8, E6, E8
-! ..........................................................................
-  IF(D.LT.1.E-6) THEN !NO SELF-INTERACTION
-    E=.0D0
-    GRAD=.0D0
-    RETURN
-  ENDIF
-!
-! 6TH ORDER TERM - BOUNDARY CORRECTION
-  DAMP6 =1.D0/( 1.D0+6.D0*EXP(LOG(RS6*R0/D)*ALP) ) !**ONLY INT; R0=0??
-  E6 =C6*DAMP6/D**6 - C6/(( 1.D0+6.D0*EXP(LOG(RS6/RMAX)*ALP) )*(RMAX*R0)**6) 
-
-! 8TH ORDER TERM - BOUNDARY CORRECTION
-  DAMP8 =1.D0/( 1.D0+6.D0*EXP(LOG(RS8*R0/D)*ALP8) )
-  E8 =3.0D0*C6*R2R4AB*(DAMP8/D**8 - 1.D0/&
-     &(( 1.D0+6.D0*EXP(LOG(RS8/RMAX)*ALP8) )*(RMAX*R0)**8))
-  E =-E6*S6-E8*S18 
-  GRAD = E6*S6 *(6.D0+ALP *(DAMP6-1.))/D &!*-DR(:)/D OUTSIDE
-      &+ E8*S18*(8.D0+ALP8*(DAMP8-1.))/D
-!      - E/C6 *DC6*DCN*DR(:)/D OUTSIDE
-  RETURN
-  END SUBROUTINE
-
-! **************************************************************************
-! *** CALCULATE E63 NON-ADDITIVE THIRD-ORDER ENERGY USING AVERAGED C6    ***
-! **************************************************************************
-  SUBROUTINE DFTD3_E63(R2,C9,RCP,E63,DE1,DE2) 
-  USE DFTD3_MODULE, ONLY:ALP,S6,K2
-  IMPLICIT NONE
-  REAL(8), INTENT(IN)  :: R2(3), C9, RCP !SQUARED D-S, PRODUCT C6-S & RCOV-S
-  REAL(8), INTENT(OUT) :: E63, DE1,DE2 !ENERGY AND DERIVATIVES
-  REAL(8)              :: DE3, T1,T2,T3, C1=6.D0*EXP(LOG(K2)*ALP)
-! ..........................................................................
-                       CALL TRACE$PUSH('DFTD3_E63')
-! CONTRIBUTIONS TO ANGULAR TERMS & DAMPING FUNCTION PRODUCT
-  T3 = R2(1)*R2(2)*R2(3)
-  IF(T3.LT.1.E-12) THEN !2 IDENTICAL ATOMS
-    E63=.0D0
-    DE1=.0D0
-    DE2=.0D0
-    RETURN
-  ENDIF
-  T2 = (R2(1)+R2(2)-R2(3))*(R2(1)+R2(3)-R2(2))*(R2(2)+R2(3)-R2(1))
-  T1 = 1.D0/( 1.D0+C1*(RCP/SQRT(T3))**(ALP/3.) )
-
-! C9 HAS POSITIVE SIGN
-  E63 = S6*T1*C9*(0.375D0*T2/T3+1.0D0)/T3**1.5D0  !SUBTRACT RMAX*R0???
-
-! CALCULATE FORCE CONTRIBUTIONS
-! DE4 = -E63/CC6AB *DCC6AB*DCN*DR(:)/D                               OUTSIDE ROUTINE
-  DE3 = -S6*T1*C9*(0.9375*T2/T3+1.5D0)/T3**1.5D0 
-  DE2 =  S6*T1*C9*0.75D0*(SUM(R2(:))**2-2.*SUM(R2(:)**2))/T3**2.5D0 ! *DR(:) OUTSIDE 
-  DE1 =  E63*ALP*(T1-1.)/3. + DE3                   ! *DR(:)/R2(IJ)) OUTSIDE ROUTINE
-                       CALL TRACE$POP
-  RETURN
-  END SUBROUTINE
-
-! **************************************************************************
-! ***  GETC6 IS SOME AVERAGE OF C6 FOR DIFFERENT CN                      ***
-! **************************************************************************
-  SUBROUTINE GETC6(ISP,JSP,ICN,JCN,C6,DC6)
-  USE DFTD3_MODULE, ONLY:C6AB,K3,MXC
-  IMPLICIT NONE
-  INTEGER(4), INTENT(IN) :: ISP,JSP
-  REAL(8), INTENT(IN)    :: ICN,JCN
-  REAL(8), INTENT(OUT)   :: C6, DC6(2)
-  INTEGER(4)             :: I,J
-  REAL(8)                :: C6MEM, CN(2), IJCN(2) 
-  REAL(8)                :: RSUM,CSUM, ADD,DADD(2), DCSUM(2), DRSUM(2)
-! ..........................................................................
-                       CALL TRACE$PUSH('DFTD3_GETC6')
-! THE EXPONENTIAL IS SENSITIVE TO NUMERICS WHEN ICN OR JCN IS MUCH LARGER THAN CN1/CN2
-  IJCN =(/ ICN,JCN /)
-  C6MEM=-1.D+99
-  RSUM=0.0D0
-  CSUM=0.0D0
-  DRSUM=0.0D0
-  DCSUM=0.0D0
-  C6=0.0D0
-  DO I=1,MXC(ISP)
-    DO J=1,MXC(JSP)
-     C6=C6AB(ISP,JSP,I,J,1)
-     IF(C6.GT.0) THEN
-        C6MEM=C6
-        CN(:)=(/ C6AB(ISP,JSP,I,J,2), C6AB(ISP,JSP,I,J,3) /)
-        ADD=EXP(-K3*SUM((IJCN-CN)**2)) ! WEIGHT OF DEVIATION OF CN
-        RSUM=RSUM+ADD
-        CSUM=CSUM+ADD*C6
-        DADD(:)=-2.D0*K3*(IJCN(:)-CN(:))*ADD !*DCN(:) OUTSIDE ROUTINE
-        DRSUM=DRSUM+DADD
-        DCSUM=DCSUM+DADD*C6
-     ENDIF
-    ENDDO
-  ENDDO
-
-  IF(RSUM.GT.0) THEN 
-     C6=CSUM/RSUM
-     DC6=(DCSUM-DRSUM*C6)/CSUM !DC6<-DC6/C6
-  ELSE !ONLY WHEN ALL C6AB.LE.0?!
-     C6=C6MEM
-     DC6(:)=0.D0
-  ENDIF
-                       CALL TRACE$POP
-  RETURN
-  END SUBROUTINE
-
-! **************************************************************************
-! *** FIND CLOSEST DISTANCE BETWEEN TWO ATOMS (IN SUPERCELL)             ***
-! **************************************************************************
-! FUNCTION SHIFTR(DR,RBAS) RESULT(RES)
-  SUBROUTINE SHIFTR(RBAS,DR)
-  USE DFTD3_MODULE, ONLY:IMAG
-  IMPLICIT NONE
-  REAL(8), INTENT(IN) :: RBAS(3,3)
-  REAL(8), INTENT(INOUT) :: DR(3)
-  INTEGER(4) :: IT1,IT2,IT3
-  REAL(8) :: D0,D,DR0(3)
-! ..........................................................................
-  DR0=DR 
-  D0=SQRT(SUM(DR(:)**2))
-  IF(D0.LT.1.E-6)RETURN !DO=1000.D0 !DO NOT LOOK FOR NEAREST-NEIGHBOUR
-  DO IT1=-IMAG,IMAG
-    DO IT2=-IMAG,IMAG
-      DO IT3=-IMAG,IMAG 
-        IF(IT1.EQ.0.AND.IT2.EQ.0.AND.IT3.EQ.0)CYCLE
-        D=SQRT(SUM((DR0(:)+MATMUL(RBAS(:,:),REAL((/IT1,IT2,IT3/),KIND=8)))**2))
-        IF(D.LT.D0) THEN
-          D0=D
-          DR(:)=DR0(:)+MATMUL(RBAS(:,:),REAL((/IT1,IT2,IT3/),KIND=8))
-        ENDIF
-      ENDDO
-    ENDDO
-  ENDDO
-  RETURN
-  END SUBROUTINE
-! END FUNCTION !NO RETURN
-
-! **************************************************************************
-! ** DAMPING FACTOR AS CONTRIBUTION TO COORDINATION NUMBER                **
-! **************************************************************************
-  SUBROUTINE GETDAMP(D,SRCOV,DAMP,DDAMP)
-  USE DFTD3_MODULE, ONLY:K1
-  IMPLICIT NONE
-  REAL(8), INTENT(IN) :: D, SRCOV !DISTANCE, SUM RCOV PAIR
-  REAL(8), INTENT(OUT) :: DAMP, DDAMP !VALUE + DERIVATIVE
-! ..........................................................................
-  IF(D.LT.1.E-8) THEN
-    DAMP=.0D0
-    DDAMP=.0D0
-    RETURN
-  ENDIF
-  DAMP = 1.D0/(1.D0+EXP(-K1*(SRCOV/D-1.D0)))
-  DDAMP = DAMP*(DAMP-1.D0)*K1*SRCOV/D**2
-  RETURN
-  END SUBROUTINE
-
-! **************************************************************************
-! *** DEALLOCATE ARRAYS FROM THE DFTD3_MODULE                           ****
-! **************************************************************************
-  SUBROUTINE DFTD3$CLEAN()
-  USE DFTD3_MODULE
-  IMPLICIT NONE
-! ..........................................................................
-  IF(TINI)DEALLOCATE(RCOV, MXC, RCUTAB, R2R4, C6AB)
-  TINI=.FALSE.
-  RETURN
-  END SUBROUTINE
-! FIN
-
-!
-!...............................................................................
   SUBROUTINE DFTD3_INIR0AB()
 !*******************************************************************************
 ! COVALENT RADII (TAKEN FROM PYYKKO AND ATSUMI, CHEM. EUR. J. 15, 2009, 188-197)
 ! IN PARTS DUE TO INTEL COMPILER BUG
 !*******************************************************************************
-  USE DFTD3_MODULE
+  USE DISP_MODULE, ONLY : R0AB
   IMPLICIT NONE
 !*******************************************************************************
       R0AB(   1:  70)=(/ &
@@ -1558,7 +1764,7 @@ IF(TPRINT) WRITE(*,FMT='("TOTAL VDW-FORCE OF ATOM ",I3,3F10.5)')IAT,F(:,IAT)
     IAT=MOD(IAT,100)
     JAT=MOD(JAT,100) 
     MXCALL(IAT)=MAX(MXCALL(IAT),ICN)
-!   MXCALL(JAT)=MAX(MXCALL(JAT),JCN) !REDUNDANT: JCN.LE.ICN!
+    MXCALL(JAT)=MAX(MXCALL(JAT),JCN) ! BOTH, AS VASP (NOT REDUNDANT)
     C6ABALL(IAT,JAT,ICN,JCN,1)=PARS(KK)
     C6ABALL(IAT,JAT,ICN,JCN,2)=PARS(KK+3)
     C6ABALL(IAT,JAT,ICN,JCN,3)=PARS(KK+4)

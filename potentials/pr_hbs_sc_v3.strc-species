@@ -1,0 +1,28 @@
+# PR -- HBS: pr_hbs_sc_v2 with two f projectors (NPRO ... 2, as the VASP POTCARs), promoted 2026-12-07.
+# ACWF volume error fcc/bcc: pr_hbs_sc_v2 -1.57/-2.16 %  ->  pr_hbs_sc_v3 +0.27/+0.68 %
+#   (regression_hard/setup_verification, fit_80ry.txt)
+# Header of pr_hbs_sc_v2 follows.
+# PR -- HBS: pr_hbs_sc_v1 rebuilt with MATCHAE=T (PS partial waves matched to the
+#   all-electron waves, not the node-reduced ones), promoted 2026-12-05.
+# ACWF volume error fcc/bcc: pr_hbs_sc_v1 -1.92/-2.60 %  ->  pr_hbs_sc_v2 -1.57/-2.16 %
+#   (regression_hard/setup_verification, fit_80ry.txt)
+# Header of pr_hbs_sc_v1 follows.
+# PR -- PAW setup (HBS construction), rebuilt 2026-09-27
+# Replaces pr_ndlss_sc_v0 (see AUDIT.md), which the setup audit flagged.
+# Parameters: CP-PAW parameters/stp.cntl entry PR_HBS_SC; projectors
+#   NPRO=2 2 2 1 (two per s/p/d channel: the recipe that removed
+#   the NiO incompleteness collapse).
+# Checked: builds for an isolated atom (PBE) with no ghost state and no
+#   incompleteness warning. NOT yet validated in solids (lattice constants,
+#   cutoff convergence) unless stated in AUDIT.md.
+#
+  !SPECIES NAME='PR' NPRO=2 2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='PR_HBS_SC_V3' EL='PR' ZV=13. TYPE='HBS' MATCHAE=T
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END
