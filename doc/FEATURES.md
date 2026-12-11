@@ -57,6 +57,7 @@ setups without ZORA, the default since 2026-09-29.
 | Space-group symmetry | Stable | `!KPOINTS SYMMETRY=T`: irreducible k-points; density, one-center density matrices, forces and stress symmetrized. Agrees with the full mesh within 10⁻⁹ H including forces and stress (`symmetry_al`, `symmetry_si`). |
 | MPI parallelization of the new solvers | Stable | k-point and plane-wave parallelization for HM, the DAV/RMM/CG solvers and symmetry. The full regression suite, including DM and the density mixers, gives the serial results on 4 MPI tasks (`VESPAW_REGRESSION_NP=4`). |
 | Native Apple Silicon build | Stable | parameter file `parms.arm64`, about 2.2× faster than x86_64 under Rosetta. |
+| GPU build (NVIDIA) | Experimental | nvfortran with OpenACC, cuFFT, cuBLAS and cuSOLVER (`parms.nvhpc_gpu`). Davidson, RMM-DIIS, density, forces and plane-wave Fock exchange run on the device. The physics is the same as in the CPU build, which stays bit-identical. Si₆₄ with HSE06 goes from about 3100 s to 12.3 s per SCF iteration on one V100S. Several GPUs work through k-point groups with one MPI rank per GPU. Splitting the plane waves of one k-point over GPUs is in progress. |
 
 ## Tooling
 
@@ -73,5 +74,6 @@ setups without ZORA, the default since 2026-09-29.
 
 ## Not yet available
 
-GPU acceleration and machine-learned initial guesses are planned but not
+Machine-learned initial guesses, and Born effective charges and the
+dielectric constant (needed for polar phonons), are planned but not
 implemented.
