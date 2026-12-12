@@ -10,7 +10,7 @@ As  as_hbs_sc_v3
 At  at_hbs_sc_v2
 Au  au_hbs_v2
 B   b_ndlss_v0
-Ba  ba_hbs_sc_v1
+Ba  ba_hbs_sc_v2
 Be  be_hbs_sc_v1
 Bi  bi_hbs_sc_v3
 Bk  bk_hbs_sc_v1
@@ -24,7 +24,7 @@ Cl  cl_ndlss_v0
 Cm  cm_hbs_sc_v2
 Co  co_hbs_sc_v2
 Cr  cr_hbs_sc_v2
-Cs  cs_hbs_sc_v1
+Cs  cs_hbs_sc_v2
 Cu  cu_hbs_sc_v2
 Dy  dy_hbs_sc_v2
 Er  er_hbs_sc_v2

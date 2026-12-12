@@ -163,8 +163,18 @@ a wrong energy.
   `rb_hbs_sc_v1` -0.04/-0.13/+2.55/+2.71 -> -0.13/-0.22/-0.26/+0.31 %,
   `sr_hbs_sc_v1` +0.30/+0.21/+2.25/+2.55 -> -0.20/-0.32/+0.26/+0.35 %.
   Cs and Ba already use this recipe and are still too large in the oxides: `cs_hbs_sc_v1` XO +0.77,
-  X2O +1.37 %, `ba_hbs_sc_v1` XO +1.16, X2O +1.86 % (metals within 0.3 %). Candidates with MATCHAE=T,
-  an extra f projector and radii 0.4 RCOV are being tested.
+  X2O +1.37 %, `ba_hbs_sc_v1` XO +1.16, X2O +1.86 % (metals within 0.3 %). The f channel decides:
+  one f projector or radii 0.4 RCOV help little (Cs XO/X2O +0.61/+1.08 and +0.24/+0.96 %, Ba radii 0.4
+  +0.25/+0.51 %), two f projectors (NPRO 2 2 2 2) fix them, promoted (fcc/bcc/XO/X2O):
+  `ba_hbs_sc_v2` +0.06/-0.04/+1.16/+1.86 -> -0.18/-0.13/-0.07/-0.14 %,
+  `cs_hbs_sc_v2` +0.28/+0.07/+0.77/+1.37 -> +0.21/+0.13/-0.75/+0.02 %.
+  For Cs the hypothetical rock-salt CsO (Cs2+) overshoots to -0.75 %, radii 0.4 with two f projectors
+  gives the same (-0.84/-0.01 %); the real oxide Cs2O is exact. MATCHAE=T was not finished (slow).
+- **Oxides of the remaining elements (2026-12-11, in progress).** XO and X2O so far: H -0.11/+0.17,
+  B -0.38/-0.37, C -0.28/-0.33, N -0.33/-0.34, F -0.21/-0.32, P -0.28/-0.06, S -0.26/-0.02,
+  Cl XO -0.13 %. The noble-gas oxides are barely bound (B0 0.4-14 GPa, E(V) spans 1-3 meV over the
+  EOS range): He -2.39/-0.11, Ne -3.79/-2.42, Ar +0.47/-1.18 %, with clean fits (jackknife spread
+  0.2-0.8 %), so a sub-meV energy error moves V0 by percent; their metal benchmarks are within 0.5 %.
 - Rejected and untested candidate files are kept in `regression_hard/setup_verification/candidates/`
   (the MATCHAE test files as `<el>_hbs_v1_matchae`, the Cu radius and pseudo-core scans as
   `cu_vl_*`, `cu_fc_*`, `cu_ae*`).
@@ -205,7 +215,7 @@ a wrong energy.
   -1e9 eV, also with ALGO=All and without scaLAPACK), so Re has no VASP reference. VASP Gd (4f in the
   valence) gives no usable fit.
 - Bi is 0.6 % below VASP (I resolved 2026-12-09, see Changes).
-- Cs and Ba oxides 0.8-1.9 % too large (see the 2026-12-11 entry).
+- Noble-gas oxides (hypothetical, barely bound) 1-4 % too small, see the 2026-12-11 entry.
 
 ### Results
 
@@ -220,7 +230,7 @@ a wrong energy.
 | At | `at_hbs_sc_v2` | 17 | -0.06 % | +0.06 % | 0.10 / 0.41 | fair | At | -0.67 / -0.47 % | 0.69 / 4.18 |
 | Au | `au_hbs_v2` | 11 | -0.34 % | -0.58 % | 0.35 / 0.59 | fair | Au | -0.12 / +0.01 % | 0.14 / 0.32 |
 | B | `b_ndlss_v0` | 3 | -0.11 % | -0.10 % | 0.11 / 0.16 | good | - | - | - |
-| Ba | `ba_hbs_sc_v1` | 10 | +0.06 % | -0.04 % | 0.26 / 0.29 | good | - | - | - |
+| Ba | `ba_hbs_sc_v2` | 10 | -0.18 % | -0.13 % | 0.28 / 0.18 | good | - | - | - |
 | Be | `be_hbs_sc_v1` | 4 | +0.06 % | +0.16 % | 0.09 / 0.16 | good | - | - | - |
 | Bi | `bi_hbs_sc_v3` | 15 | -0.83 % | -0.62 % | 0.83 / 0.63 | fair | Bi_d | -0.40 / -0.30 % | 0.41 / 0.33 |
 | Bk | `bk_hbs_sc_v1` | 19 | - | - | - | not tested | - | - | - |
@@ -234,7 +244,7 @@ a wrong energy.
 | Cm | `cm_hbs_sc_v2` | 18 | -0.15 % | -0.05 % | 0.17 / 0.07 | good | Cm | -0.28 / -0.02 % | 0.49 / 0.15 |
 | Co | `co_hbs_sc_v2` | 17 | +0.08 % | +0.21 % | 0.15 / 0.22 | good | Co | -0.35 / -0.48 % | 0.36 / 0.48 |
 | Cr | `cr_hbs_sc_v2` | 14 | -0.08 % | +0.06 % | 0.09 / 0.07 | excellent | Cr_pv | -0.23 / -0.07 % | 0.23 / 0.08 |
-| Cs | `cs_hbs_sc_v1` | 9 | +0.28 % | +0.07 % | 0.30 / 0.19 | good | - | - | - |
+| Cs | `cs_hbs_sc_v2` | 9 | +0.21 % | +0.13 % | 0.21 / 0.14 | good | - | - | - |
 | Cu | `cu_hbs_sc_v2` | 19 | +0.53 % | +0.24 % | 0.72 / 0.26 | fair | Cu | +0.97 / +0.51 % | 1.16 / 0.52 |
 | Dy | `dy_hbs_sc_v2` | 20 | -0.94 % | -1.39 % | 1.29 / 1.49 | poor | Dy | -12.86 / -10.81 % | 13.89 / 11.58 |
 | Er | `er_hbs_sc_v2` | 22 | -0.54 % | -0.53 % | 0.60 / 0.53 | fair | Er | -11.32 / -9.31 % | 12.08 / 9.87 |
