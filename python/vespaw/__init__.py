@@ -83,11 +83,8 @@ class Result:
     eigenvalues/occupations/kpoints/kpoint_weights/homo/lumo/is_metal are
     None whenever the run used dynamical occupations (DYNOCC DYN=T) --
     they are only meaningful for fixed-occupation runs, matching
-    WAVES$REPORTEIG's own scope limit on the Fortran side. Not yet
-    available at all (deliberately, not silently): stress tensor,
-    real-space density, per-atom magnetic moments, SCF iteration
-    history -- see the Fortran routine's header comment for why each one
-    isn't wired up yet.
+    WAVES$REPORTEIG's own scope limit on the Fortran side. Not in the
+    file: the real-space density and the SCF iteration history.
 
     stress, magnetic_moments and sphere_charges (schema 2) are None when
     the file does not have them: stress needs ``!GENERIC STRESS=T`` or a

@@ -30,6 +30,7 @@ usage: vespaw [--np] FILE.<cntl|dcntl|dpcntl|bcntl|pcntl|gcntl> [args...]
 | `vespaw convert ...` | structure-file importer (§2) |
 | `vespaw doctor` | check the installation |
 | `vespaw export-ml ...` | training data for machine-learned potentials (§5) |
+| `vespaw explore ...` | search for magnetic and orbital states (§5) |
 
 ```sh
 vespaw foo.cntl                                                      # serial
@@ -275,6 +276,52 @@ and dielectric constant for the non-analytic correction, which VESPAW
 does not compute yet.
 
 Install with `pip install phonopy phono3py`.
+
+### Searching for electronic states
+
+In magnetic transition-metal and f-electron compounds an SCF run can
+converge to a metastable magnetic or orbital state, sometimes several
+tenths of an eV above the ground state. `vespaw explore` (module
+`vespaw.explore`) runs one deck from many seeds and sorts the endpoints
+into distinct states:
+
+```sh
+vespaw explore setup coo.cntl --magnetic CO --electrons CO=7 -o coo_states
+vespaw explore run coo_states --jobs 4 --threads 2      # local, 4 runs at a time
+vespaw explore report coo_states                        # report.md, report.json
+```
+
+- **Seeds.** Every collinear arrangement of moments on the magnetic atoms
+  of the cell, with arrangements related by a space-group operation or a
+  global spin flip counted once. With `--electrons` (d count per species,
+  or `U=f2` for f electrons) each arrangement also gets orbital seeds:
+  in the partly filled spin channel the chosen orbitals are attracted and
+  the others repelled, the same choice on all sites and a few random
+  per-site choices. `--orbitals DXY DYZ DXZ` restricts the choice and
+  `--max-seeds` caps the number of seeds.
+- **Total spin.** Without `!MERMIN` (or with `FIXS=T`) VESPAW keeps the
+  total spin at `SPIN[HBAR]`, so each arrangement gets its own value from
+  the nominal high-spin moments (from `--electrons`, or `--moments NI=2`).
+  With a free spin the deck is left as it is.
+- **Runs.** Each seed runs in two stages: damped wave-function dynamics
+  with the seed as an orbital potential (`!STRUCTURE!ORBPOT`), then a
+  restart without the potential, converged with Davidson and the
+  variational mixer. A third run restarts the endpoint once more (descent
+  probe C1): an energy drop larger than `--c1-tol` (default 0.5 meV) means
+  the endpoint was not a local minimum.
+- **Report.** Endpoints with the same energy (within 1 meV) and the same
+  moments (within 0.1 μB, up to symmetry and a global flip) form one state.
+  The states are listed from the lowest energy up, with their gap, the
+  moments, the seeds that reached them and the C1 result. A seed whose
+  C1 restart went further down is grouped by the restart endpoint, and a
+  state counts as certified when at least one of its endpoints passed.
+
+The cell is taken as given: orders that need a larger cell need a
+supercell deck. On a Slurm cluster `vespaw explore slurm DIR --submit
+--sbatch '--time=24:00:00' --preamble modules.sh` submits one array task per
+seed, `--command 'mpirun -np 4 vespaw {cntl}'` runs each seed with MPI.
+The lowest state found is the lowest of the states the seeds reached,
+not a proven ground state.
 
 ### Training data for machine-learned potentials
 

@@ -40,6 +40,7 @@ usage() {
   echo "       vespaw run FILE.yaml [args...]   (or just: vespaw FILE.yaml)"
   echo "       vespaw check FILE.cntl [--strc FILE.strc]   (pre-flight input check)"
   echo "       vespaw export-ml -o OUT [-f extxyz|deepmd] SOURCES...   (MLIP training data)"
+  echo "       vespaw explore setup|run|slurm|report ...   (search for electronic states)"
   echo "  dispatches by FILE's extension to the matching VESPAW tool;"
   echo "  runs the parallel build automatically under mpirun/mpiexec/srun."
   echo "  other tools (strc, tostrc, toxyz, tra, wave, murnaghan, ...) are"
@@ -72,6 +73,10 @@ case "$1" in
   export-ml)
     shift
     exec python3 -m vespaw.mlexport "$@"
+    ;;
+  explore)
+    shift
+    exec python3 -m vespaw.explore "$@"
     ;;
   --help|-h|\?|--version|--parmfile)
     if [ "$UNDER_MPI" -eq 1 ]; then
