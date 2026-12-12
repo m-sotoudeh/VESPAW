@@ -730,6 +730,9 @@ END MODULE PROTREPORT_MODULE
       INTEGER(4)            :: NE,NENTRY
       REAL(8)   ,ALLOCATABLE:: POSF(:,:)
       REAL(8)               :: DRIFT(3),ETS
+      CHARACTER(16)         :: C1VERDICT
+      INTEGER(4)            :: NC1
+      REAL(8)               :: C1DROP,C1DROPTOT,C1TOL
 !     **************************************************************************
       CALL PROTREPORT_UNIT(NFIL,TWRITE)
       IF(.NOT.TWRITE) RETURN
@@ -771,6 +774,17 @@ END MODULE PROTREPORT_MODULE
         WRITE(LINE,FMT='(I0," accepted, ",I0," rejected, ",I0," re-anchored")') &
      &        NACC,NREJ,NREA
         CALL PROTREPORT_KV(NFIL,'Variational steps',LINE)
+      END IF
+!     == C1 DESCENT PROBE (!PSIDYN CERTIFY) =====================================
+      CALL CERTIFY$GET(C1VERDICT,NC1,C1DROP,C1DROPTOT,C1TOL)
+      IF(C1VERDICT.NE.'NOT RUN') THEN
+        IF(C1VERDICT.EQ.'OFF') THEN
+          LINE='off (!PSIDYN CERTIFY=F)'
+        ELSE
+          WRITE(LINE,FMT='(A,", ",I0," probe(s), E(final)-E(first stop) ",ES10.3,'// &
+     &          '" eV, tolerance ",ES9.2," eV")') TRIM(C1VERDICT),NC1,C1DROPTOT/EV,C1TOL/EV
+        END IF
+        CALL PROTREPORT_KV(NFIL,'Certification (C1)',LINE)
       END IF
 !
 !     ==========================================================================
@@ -998,6 +1012,8 @@ END MODULE PROTREPORT_MODULE
       WRITE(NFIL,FMT=RULE)
       WRITE(NFIL,FMT='()')
       CALL PROTREPORT_KV(NFIL,'SCF',STATUS)
+      IF(C1VERDICT.NE.'NOT RUN'.AND.C1VERDICT.NE.'OFF') &
+     &  CALL PROTREPORT_KV(NFIL,'Certification (C1)',C1VERDICT)
       WRITE(LINE,FMT='(I0)') NITER
       CALL PROTREPORT_KV(NFIL,'Iterations',LINE)
       WRITE(LINE,FMT='(F22.8," eV")') ETOT/EV

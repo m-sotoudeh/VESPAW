@@ -100,15 +100,37 @@ def _forces(calc, perfect, displaced, subtract_residual, label):
     return out, np.array(energies)
 
 
+def nac_params(ph, born, epsilon) -> dict:
+    """phonopy's non-analytical correction parameters from Born effective
+    charges of the atoms of the unit cell (nat, 3, 3), e.g. ``Z_asr`` of
+    :func:`vespaw.berry.born_charges`, and the electronic dielectric tensor
+    (3, 3), e.g. ``eps_inf`` of :func:`vespaw.optics.dielectric`. The
+    charges are mapped to the primitive cell of `ph`. Units: forces in
+    eV/Angstrom and lengths in Angstrom (phonopy's default factor)."""
+    import numpy as np
+    born = np.asarray(born, float)
+    sc = ph.supercell
+    unit_index = [int(sc.u2u_map[sc.s2u_map[i]]) for i in ph.primitive.p2s_map]
+    return {"born": born[unit_index], "dielectric": np.asarray(epsilon, float)}
+
+
 def run_phonopy(atoms, calc, supercell_matrix, primitive_matrix="auto",
                 distance: float = 0.01, is_plusminus="auto",
                 subtract_residual: bool = True, symprec: float = 1e-5,
-                save: Optional[str] = "phonopy_params.yaml"):
+                save: Optional[str] = "phonopy_params.yaml",
+                born=None, epsilon=None):
     """Harmonic force constants by finite displacements. Returns the
-    Phonopy object with forces and force constants, saved to `save`."""
+    Phonopy object with forces and force constants, saved to `save`.
+    With `born` (Born charges of the unit-cell atoms, (nat, 3, 3)) and
+    `epsilon` (3, 3) the non-analytical correction for polar crystals
+    (LO-TO splitting) is set and saved as well, see :func:`nac_params`."""
     from phonopy import Phonopy
     ph = Phonopy(to_phonopy_atoms(atoms), supercell_matrix=supercell_matrix,
                  primitive_matrix=primitive_matrix, symprec=symprec)
+    if born is not None:
+        if epsilon is None:
+            raise ValueError("the non-analytical correction needs both born and epsilon")
+        ph.nac_params = nac_params(ph, born, epsilon)
     ph.generate_displacements(distance=distance, is_plusminus=is_plusminus)
     forces, energies = _forces(calc, ph.supercell, ph.supercells_with_displacements,
                                subtract_residual, "phonopy")

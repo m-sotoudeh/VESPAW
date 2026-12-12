@@ -75,9 +75,9 @@
     {
       "run": "dav_var",
       "quantity": "dedeps_trace",
-      "value": -0.0798041392,
+      "value": -0.0798007418,
       "tol": 2e-06,
-      "reference": "2026-09-27; finite difference -0.1009 at 25 Ry and -0.09844 vs analytic -0.09797 at 50 Ry (difference is Pulay stress) -- re-referenced 2026-09-29 after the default relativistic treatment changed from ZORA to energy-dependent scalar-relativistic (cross-optimizer agreement and finite-difference checks unchanged) -- re-referenced 2026-10-02 for the corrected PBE reduced gradient (TFAC ported from CP-PAW 2024; also fixed in the SCAN correlation code; TYPE=-10 reproduces the old values) -- re-referenced 2026-10-03: published PBE beta, SCAN-L PC07opt deorbitalization, spin-polarized SCAN correlation, CODATA 2018 constants (output now in eV; references stay in Hartree)"
+      "reference": "2026-09-27; finite difference -0.1009 at 25 Ry and -0.09844 vs analytic -0.09797 at 50 Ry (difference is Pulay stress) -- re-referenced 2026-09-29 after the default relativistic treatment changed from ZORA to energy-dependent scalar-relativistic (cross-optimizer agreement and finite-difference checks unchanged) -- re-referenced 2026-10-02 for the corrected PBE reduced gradient (TFAC ported from CP-PAW 2024; also fixed in the SCAN correlation code; TYPE=-10 reproduces the old values) -- re-referenced 2026-10-03: published PBE beta, SCAN-L PC07opt deorbitalization, spin-polarized SCAN correlation, CODATA 2018 constants (output now in eV; references stay in Hartree) -- re-referenced 2026-12-12 for the C1 descent probe (CERTIFY=T default): energy and forces unchanged, the trace moves 3.4e-6 Ha and the spread over the four SCF optimizers drops from 6.3e-6 to 5.5e-7 Ha; CERTIFY=F reproduces -0.0798038558"
     }
   ],
   "fd": [

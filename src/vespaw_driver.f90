@@ -115,6 +115,7 @@
       CALL STOPIT$GETL4('STOP',TSTOP)
       IF(TSTOP) TLAST=.TRUE.
       IF(NFI.GE.NFI0+NOMORE) TLAST=.TRUE.
+      IF(TLAST) CALL CERTIFY$LASTSTEP()
       TPRINT=(MOD(NFI,IPRINT).EQ.0.OR.TFIRST.OR.TLAST)
 
       CALL HYPERFINE$SETL4('WAKE',TPRINT)
@@ -513,6 +514,16 @@
           CALL MIXER$NEWGEOMETRY()
           TFIRSTEDIFF=.TRUE.
         END IF
+      ELSE
+!       ================================================================
+!       ==  C1 DESCENT PROBE (!PSIDYN CERTIFY=T, THE DEFAULT): AFTER   ==
+!       ==  THE SCF HAS CONVERGED, RESTART THE MIXER FROM THE CURRENT  ==
+!       ==  ORBITALS AND CONVERGE AGAIN. THE ENERGY MUST NOT DROP.     ==
+!       ================================================================
+        IF(.NOT.TSTOP) THEN
+          CALL CERTIFY$STEP(NFI,TCHK)
+          IF(TCHK) TFIRSTEDIFF=.TRUE.
+        END IF
       END IF
 !
 !     ==================================================================
@@ -724,6 +735,181 @@
                               CALL TRACE$POP()
       RETURN
       END SUBROUTINE TIMESTEP
+!
+!     ..................................................................
+MODULE CERTIFY_MODULE
+!**  C1 DESCENT PROBE OF A CONVERGED SCF (2026-12-12).                    **
+!**  WHEN THE SCF HAS CONVERGED AT A FIXED GEOMETRY THE MIXER IS STARTED   **
+!**  AGAIN FROM THE CURRENT ORBITALS (AS A RUN RESTARTED FROM THE FILE)   **
+!**  AND CONVERGED AGAIN. A LOCAL MINIMUM DOES NOT LOSE ENERGY ON THE WAY **
+!**  BACK. IF IT DROPS BY MORE THAN TOL THE FIRST STOP WAS FALSE, AND THE **
+!**  PROBE IS REPEATED FROM THE LOWER STATE, AT MOST MAXPROBE TIMES.      **
+LOGICAL(4)     :: TON=.TRUE.       ! !PSIDYN CERTIFY
+REAL(8)        :: TOL=1.8374D-5    ! !PSIDYN C1TOL [H] (0.5 MEV)
+INTEGER(4)     :: MAXPROBE=3       ! !PSIDYN C1MAXPROBE
+INTEGER(4)     :: PHASE=0          ! 0: SCF RUNNING, 1: PROBING, 2: DONE
+INTEGER(4)     :: NPROBE=0         ! #(PROBES STARTED)
+INTEGER(4)     :: NFISTART=0       ! ITERATION OF THE FIRST CONVERGENCE
+REAL(8)        :: EFIRST=0.D0      ! ENERGY AT THE FIRST CONVERGENCE [H]
+REAL(8)        :: EREF=0.D0        ! ENERGY BEFORE THE CURRENT PROBE [H]
+REAL(8)        :: DROP=0.D0        ! E(LAST PROBE)-E(BEFORE IT) [H]
+REAL(8)        :: DROPTOT=0.D0     ! E(FINAL)-EFIRST [H]
+CHARACTER(64)  :: REASON=' '       ! STOP REASON OF THE FIRST CONVERGENCE
+CHARACTER(16)  :: VERDICT='NOT RUN'
+END MODULE CERTIFY_MODULE
+!
+!     ..................................................................
+      SUBROUTINE CERTIFY$SETL4(ID,VAL)
+      USE CERTIFY_MODULE, ONLY : TON
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN) :: ID
+      LOGICAL(4)  ,INTENT(IN) :: VAL
+      IF(ID.EQ.'ON') THEN
+        TON=VAL
+      ELSE
+        CALL ERROR$MSG('IDENTIFIER NOT RECOGNIZED')
+        CALL ERROR$CHVAL('ID',ID)
+        CALL ERROR$STOP('CERTIFY$SETL4')
+      END IF
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE CERTIFY$SETR8(ID,VAL)
+      USE CERTIFY_MODULE, ONLY : TOL
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN) :: ID
+      REAL(8)     ,INTENT(IN) :: VAL
+      IF(ID.EQ.'TOL') THEN
+        TOL=VAL
+      ELSE
+        CALL ERROR$MSG('IDENTIFIER NOT RECOGNIZED')
+        CALL ERROR$CHVAL('ID',ID)
+        CALL ERROR$STOP('CERTIFY$SETR8')
+      END IF
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE CERTIFY$SETI4(ID,VAL)
+      USE CERTIFY_MODULE, ONLY : MAXPROBE
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN) :: ID
+      INTEGER(4)  ,INTENT(IN) :: VAL
+      IF(ID.EQ.'MAXPROBE') THEN
+        MAXPROBE=MAX(1,VAL)
+      ELSE
+        CALL ERROR$MSG('IDENTIFIER NOT RECOGNIZED')
+        CALL ERROR$CHVAL('ID',ID)
+        CALL ERROR$STOP('CERTIFY$SETI4')
+      END IF
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE CERTIFY$GET(VERDICT_,NPROBE_,DROP_,DROPTOT_,TOL_)
+!     ** VERDICT: 'PASS', 'FAIL', 'UNFINISHED', 'OFF' OR 'NOT RUN'.        **
+!     ** DROP: ENERGY CHANGE IN THE LAST PROBE, DROPTOT: FINAL MINUS FIRST **
+!     ** CONVERGED ENERGY [H].                                             **
+      USE CERTIFY_MODULE, ONLY : VERDICT,NPROBE,DROP,DROPTOT,TOL,TON
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(OUT) :: VERDICT_
+      INTEGER(4)  ,INTENT(OUT) :: NPROBE_
+      REAL(8)     ,INTENT(OUT) :: DROP_,DROPTOT_,TOL_
+      VERDICT_=VERDICT
+      IF(.NOT.TON) VERDICT_='OFF'
+      NPROBE_=NPROBE
+      DROP_=DROP
+      DROPTOT_=DROPTOT
+      TOL_=TOL
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE CERTIFY$STEP(NFI,TRESTARTED)
+!     ** CALLED ONCE PER STEP AT A FIXED GEOMETRY. TAKES BACK AN SCF STOP, **
+!     ** RESTARTS THE MIXER, AND GIVES THE STOP BACK WITH THE VERDICT.     **
+      USE CERTIFY_MODULE
+      USE MPE_MODULE
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)  :: NFI
+      LOGICAL(4),INTENT(OUT) :: TRESTARTED
+      LOGICAL(4)             :: TCONV
+      CHARACTER(64)          :: RNOW
+      REAL(8)                :: ETOT,EV
+      INTEGER(4)             :: NFILO,NTASKS,THISTASK
+!     ******************************************************************
+      TRESTARTED=.FALSE.
+      IF(.NOT.TON.OR.PHASE.EQ.2) RETURN
+      CALL STOPIT$GETCH('REASON',RNOW)
+      CALL STOPIT$TAKESCFCONVERGED(TCONV)
+      IF(.NOT.TCONV) RETURN
+      CALL ENERGYLIST$RETURN('TOTAL ENERGY',ETOT)
+      CALL MPE$BROADCAST('MONOMER',1,ETOT)
+      CALL CONSTANTS('EV',EV)
+      CALL MPE$QUERY('MONOMER',NTASKS,THISTASK)
+      CALL FILEHANDLER$UNIT('PROT',NFILO)
+      IF(PHASE.EQ.0) THEN
+        REASON=RNOW
+        EFIRST=ETOT
+        NFISTART=NFI
+      ELSE
+        DROP=ETOT-EREF
+        DROPTOT=ETOT-EFIRST
+        IF(THISTASK.EQ.1) WRITE(NFILO,FMT='("C1 PROBE ",I0,": E=",F20.8," EV, CHANGE ",'// &
+     &       'ES11.3," EV (TOLERANCE ",ES9.2," EV)")') NPROBE,ETOT/EV,DROP/EV,TOL/EV
+        IF(DROP.GE.-TOL.OR.NPROBE.GE.MAXPROBE) THEN
+          VERDICT='PASS'
+          IF(DROP.LT.-TOL) VERDICT='FAIL'
+          PHASE=2
+          CALL STOPIT$SETL4('STOP',.TRUE.)
+          CALL STOPIT$SETCH('REASON',REASON)
+          IF(THISTASK.EQ.1) THEN
+            WRITE(NFILO,FMT='("C1 CERTIFICATION: ",A," AFTER ",I0," PROBE(S), ",'// &
+     &         'I0," EXTRA ITERATIONS, E(FINAL)-E(FIRST STOP)=",ES11.3," EV")') &
+     &         TRIM(VERDICT),NPROBE,NFI-NFISTART,DROPTOT/EV
+            WRITE(*,FMT='("C1 CERTIFICATION: ",A," (",I0," PROBE(S), ",'// &
+     &         '"E(FINAL)-E(FIRST STOP)=",ES10.3," EV)")') TRIM(VERDICT),NPROBE,DROPTOT/EV
+          END IF
+          RETURN
+        END IF
+      END IF
+!     == START A (FURTHER) PROBE ===========================================
+      NPROBE=NPROBE+1
+      PHASE=1
+      EREF=ETOT
+      CALL MIXER$RESTART()
+      TRESTARTED=.TRUE.
+      IF(THISTASK.EQ.1) THEN
+        WRITE(NFILO,FMT='("C1 PROBE ",I0," STARTS AT ITERATION ",I0,": SCF CONVERGED AT E=",'// &
+     &       'F20.8," EV, MIXER RESTARTED FROM THE CURRENT ORBITALS")') NPROBE,NFI,ETOT/EV
+        IF(NPROBE.EQ.1) WRITE(*,FMT='("SCF CONVERGED, C1 DESCENT PROBE (RESTART FROM THE ORBITALS)")')
+      END IF
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE CERTIFY$LASTSTEP()
+!     ** THE RUN ENDS (NSTEP, TIME LIMIT, EXIT FILE) WHILE A PROBE RUNS.   **
+!     ** THE FIRST CONVERGENCE STANDS, BUT IT IS NOT CERTIFIED.            **
+      USE CERTIFY_MODULE
+      USE MPE_MODULE
+      IMPLICIT NONE
+      REAL(8)    :: ETOT
+!     ******************************************************************
+      IF(PHASE.NE.1) THEN
+        PHASE=2
+        RETURN
+      END IF
+      PHASE=2
+      VERDICT='UNFINISHED'
+      CALL ENERGYLIST$RETURN('TOTAL ENERGY',ETOT)
+      CALL MPE$BROADCAST('MONOMER',1,ETOT)
+      DROP=ETOT-EREF
+      DROPTOT=ETOT-EFIRST
+      CALL STOPIT$SETCH('REASON',REASON)
+      RETURN
+      END
 !
 !     ...................................................STOPIT.........
 MODULE STOPIT_MODULE

@@ -1708,6 +1708,8 @@ CALL TRACE$PASS('DONE')
       REAL(8)               :: MIXG0SQ
       REAL(8)               :: MIXTOLVAL
       REAL(8)               :: EDIFFVAL
+      REAL(8)               :: SVARC1,EVC1   ! C1TOL
+      INTEGER(4)            :: NC1PROBE
       INTEGER(4)            :: NRMMXVAL
       INTEGER(4)            :: MIXNHISTORYVAL
       INTEGER(4)            :: RMMDELAYVAL
@@ -1863,6 +1865,20 @@ CALL TRACE$PASS('DONE')
       IF(.NOT.TCHK)CALL LINKEDLIST$SET(LL_CNTL,'MIXER',0,'VARIATIONAL')
       CALL LINKEDLIST$GET(LL_CNTL,'MIXER',1,MIXER)
       CALL WAVES$SETCH('MIXER',MIXER)
+!     == PARTIAL HM: PREMIXER='PULAY' OR 'ANDERSON' RUNS FIRST, AND        ==
+!     == MIXER='VARIATIONAL' TAKES OVER WHEN ITS MEAN-SQUARE DENSITY       ==
+!     == RESIDUAL IS BELOW PRETOL (DEFAULT 1.E-4). FOR LARGE CELLS, WHERE  ==
+!     == THE LINE SEARCH REJECTS MANY STEPS FAR FROM THE MINIMUM.          ==
+      CALL LINKEDLIST$EXISTD(LL_CNTL,'PREMIXER',1,TCHK)
+      IF(TCHK) THEN
+        CALL LINKEDLIST$GET(LL_CNTL,'PREMIXER',1,MIXER)
+        CALL WAVES$SETCH('PREMIXER',MIXER)
+      END IF
+      CALL LINKEDLIST$EXISTD(LL_CNTL,'PRETOL',1,TCHK)
+      IF(TCHK) THEN
+        CALL LINKEDLIST$GET(LL_CNTL,'PRETOL',1,SVARC1)
+        CALL WAVES$SETR8('PRETOL',SVARC1)
+      END IF
 !
 !     ==========================================================================
 !     ==  SCAN0R: MIXG0SQ IS THE KERKER SCREENING WAVEVECTOR**2 [BOHR**-2]    ==
@@ -1904,6 +1920,37 @@ CALL TRACE$PASS('DONE')
       IF(.NOT.TCHK)CALL LINKEDLIST$SET(LL_CNTL,'EDIFF',0,1.D-6)
       CALL LINKEDLIST$GET(LL_CNTL,'EDIFF',1,EDIFFVAL)
       CALL WAVES$SETR8('EDIFF',EDIFFVAL)
+!
+!     ==========================================================================
+!     ==  CERTIFY: C1 DESCENT PROBE AFTER AN SCF STOP AT A FIXED GEOMETRY     ==
+!     ==  (CG/DAV/RMM). THE MIXER RESTARTS FROM THE CONVERGED ORBITALS AND    ==
+!     ==  CONVERGES AGAIN. THE ENERGY MUST NOT DROP BY MORE THAN C1TOL[EV]    ==
+!     ==  (DEFAULT 0.5 MEV). THE VERDICT GOES TO THE .PROT FILE AND THE HDF5  ==
+!     ==  RESULTS. C1MAXPROBE LIMITS THE REPEATS AFTER A FAILED PROBE.        ==
+!     ==========================================================================
+      CALL LINKEDLIST$EXISTD(LL_CNTL,'CERTIFY',1,TCHK)
+      IF(.NOT.TCHK)CALL LINKEDLIST$SET(LL_CNTL,'CERTIFY',0,.TRUE.)
+      CALL LINKEDLIST$GET(LL_CNTL,'CERTIFY',1,TCHK1)
+      CALL CERTIFY$SETL4('ON',TCHK1)
+      CALL LINKEDLIST$EXISTD(LL_CNTL,'C1TOL[EV]',1,TCHK)
+      IF(TCHK) THEN
+        CALL LINKEDLIST$GET(LL_CNTL,'C1TOL[EV]',1,SVARC1)
+        CALL CONSTANTS('EV',EVC1)
+        CALL CERTIFY$SETR8('TOL',SVARC1*EVC1)
+      END IF
+      CALL LINKEDLIST$EXISTD(LL_CNTL,'C1MAXPROBE',1,TCHK)
+      IF(TCHK) THEN
+        CALL LINKEDLIST$GET(LL_CNTL,'C1MAXPROBE',1,NC1PROBE)
+        CALL CERTIFY$SETI4('MAXPROBE',NC1PROBE)
+      END IF
+!
+!     ==  EXTRAPOLATE: AT A NEW GEOMETRY (SOCKET, L-BFGS) THE VARIATIONAL     ==
+!     ==  MIXER STARTS FROM THE HAMILTONIAN EXTRAPOLATED FROM THE TWO LAST    ==
+!     ==  GEOMETRIES (DEFAULT T). F: FROM THE LAST CONVERGED ONE.            ==
+      CALL LINKEDLIST$EXISTD(LL_CNTL,'EXTRAPOLATE',1,TCHK)
+      IF(.NOT.TCHK)CALL LINKEDLIST$SET(LL_CNTL,'EXTRAPOLATE',0,.TRUE.)
+      CALL LINKEDLIST$GET(LL_CNTL,'EXTRAPOLATE',1,TCHK1)
+      CALL MIXER$SETL4('EXTRAPOLATE',TCHK1)
 !
 !     ==========================================================================
 !     ==  SCAN0R: NRMMX IS THE NUMBER OF RMM-DIIS INNER SWEEPS PER OUTER      ==
@@ -3335,7 +3382,7 @@ CALL TRACE$PASS('DONE')
       IMPLICIT NONE
       TYPE(LL_TYPE),INTENT(IN) :: LL_CNTL_
       TYPE(LL_TYPE)            :: LL_CNTL
-      LOGICAL(4)               :: TCHK,TON
+      LOGICAL(4)               :: TCHK,TON,TWV
       CHARACTER(256)           :: FILE
 !     **************************************************************************
       LL_CNTL=LL_CNTL_
@@ -3351,6 +3398,13 @@ CALL TRACE$PASS('DONE')
           IF(TCHK) THEN
             CALL LINKEDLIST$GET(LL_CNTL,'FILE',1,FILE)
             CALL HDF5IO$SETCH('FILE',TRIM(FILE))
+          END IF
+!         == WAVES=T: THE OCCUPIED EIGENSTATES AND PAW ONE-CENTER MATRICES ==
+!         == FOR THE BERRY-PHASE POLARIZATION (PYTHON: vespaw.berry)       ==
+          CALL LINKEDLIST$EXISTD(LL_CNTL,'WAVES',1,TCHK)
+          IF(TCHK) THEN
+            CALL LINKEDLIST$GET(LL_CNTL,'WAVES',1,TWV)
+            CALL HDF5IO$SETL4('WAVES',TWV)
           END IF
         END IF
       END IF
@@ -7946,6 +8000,7 @@ NBONDM=NBONDM+NCONECT
       LOGICAL(4)     :: TON=.FALSE.
       LOGICAL(4)     :: TFILESET=.FALSE.
       CHARACTER(256) :: FILE='RESULTS.H5'
+      LOGICAL(4)     :: TWAVES=.FALSE. ! !HDF5OUT WAVES=T: OCCUPIED EIGENSTATES (BERRY PHASE)
       END MODULE HDF5IO_MODULE
 !
 !     ..................................................................
@@ -7957,6 +8012,8 @@ NBONDM=NBONDM+NCONECT
 !     **************************************************************************
       IF(ID_.EQ.'ON') THEN
         TON=VAL_
+      ELSE IF(ID_.EQ.'WAVES') THEN
+        TWAVES=VAL_
       ELSE
         CALL ERROR$MSG('IDENTIFIER NOT RECOGNIZED')
         CALL ERROR$CHVAL('ID_',ID_)
@@ -8077,6 +8134,9 @@ NBONDM=NBONDM+NCONECT
       INTEGER(4)                :: NDIMD
       INTEGER(4)   ,PARAMETER   :: SCHEMAVERSION=2
       CHARACTER(128)            :: STOPREASON
+      CHARACTER(16)             :: C1VERDICT
+      INTEGER(4)                :: NC1PROBES
+      REAL(8)                   :: C1DROP,C1DROPTOT,C1TOL
       INTEGER(4)                :: ICONV
 #ENDIF
 !     **************************************************************************
@@ -8242,6 +8302,19 @@ NBONDM=NBONDM+NCONECT
      &     '1: final state of a run that stopped because it converged; '// &
      &     '0: a checkpoint of a running run, or NSTEP reached',HDFERR)
       CALL H5LTMAKE_DATASET_STRING_F(GID,'stop_reason',TRIM(STOPREASON),HDFERR)
+!     == C1 DESCENT PROBE: VERDICT AND ENERGY CHANGE (SEE CERTIFY$STEP) ======
+      CALL CERTIFY$GET(C1VERDICT,NC1PROBES,C1DROP,C1DROPTOT,C1TOL)
+      CALL H5LTMAKE_DATASET_STRING_F(GID,'c1_verdict',TRIM(C1VERDICT),HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'c1_verdict','format', &
+     &     'PASS: the converged state did not lose energy when the SCF was '// &
+     &     'restarted from its orbitals; FAIL: it did (by more than c1_tol); '// &
+     &     'UNFINISHED: the run ended during the probe; OFF; NOT RUN',HDFERR)
+      CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'c1_energy_change',1,DIMS1,(/C1DROPTOT/EVU/),HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'c1_energy_change','units', &
+     &     'eV; final energy minus the energy at the first SCF stop',HDFERR)
+      CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'c1_tol',1,DIMS1,(/C1TOL/EVU/),HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'c1_tol','units','eV',HDFERR)
+      CALL H5LTMAKE_DATASET_INT_F(GID,'c1_probes',1,DIMS1,(/NC1PROBES/),HDFERR)
       DIMS2=(/3,NAT/)
       CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'forces',2,DIMS2,FORCE,HDFERR)
       CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'forces','units', &
@@ -8319,6 +8392,17 @@ NBONDM=NBONDM+NCONECT
       CALL H5LTMAKE_DATASET_STRING_F(GID,'built',TRIM(SVAL),HDFERR)
       CALL H5GCLOSE_F(GID,HDFERR)
 !
+!     == OCCUPIED EIGENSTATES FOR THE BERRY PHASE (!HDF5OUT WAVES=T) ==========
+      IF(TWAVES) THEN
+        IF(TDYNOCC) THEN
+          PRINT*,'HDF5OUT WAVES=T: SKIPPED, NEEDS FIXED OCCUPATIONS (AN INSULATOR)'
+        ELSE IF(NTASKS.GT.1) THEN
+          PRINT*,'HDF5OUT WAVES=T: SKIPPED, SERIAL RUNS ONLY (NO MPI) FOR NOW'
+        ELSE
+          CALL HDF5IO_WAVES(FILE_ID,NB,NKPT,NSPIN,OCC,EIG,XK)
+        END IF
+      END IF
+!
       CALL H5FCLOSE_F(FILE_ID,HDFERR)
       CALL H5CLOSE_F(HDFERR)
       DEALLOCATE(POS)
@@ -8337,6 +8421,418 @@ NBONDM=NBONDM+NCONECT
       PRINT*,'         BINARY WAS NOT BUILT WITH HDF5 SUPPORT (CPPVAR_HDF5).'
       PRINT*,'         SKIPPING HDF5 OUTPUT.'
 #ENDIF
+      RETURN
+      END
+!
+!     ..................................................................
+#IFDEF CPPVAR_HDF5
+      SUBROUTINE HDF5IO_WAVES(FILE_ID,NB,NKPT,NSPIN,OCC,EIG,XK)
+!     **************************************************************************
+!     ** /waves: EVERYTHING THE BERRY-PHASE POLARIZATION NEEDS (vespaw.berry). **
+!     **   attributes   nkpt, nspin, nkdiv(3), shift(3), tsuper                **
+!     **   cell         lattice vectors (columns, bohr), reciprocal vectors    **
+!     **   atoms/       positions (bohr, internal order), species (1-based),   **
+!     **                zv (valence charge)                                    **
+!     **   qdir (3,13)  STEP J OF THE K MESH IN UNITS OF GBAS(:,I)/NKDIV(I)     **
+!     **   species_S/   q_J (2,LMNX,LMNX): PAW ONE-CENTER MATRIX               **
+!     **                <PHI_I|E^(-IQ.R)|PHI_J>-<PSPHI_I|E^(-IQ.R)|PSPHI_J>    **
+!     **                FOR THE STEP J (1..13), AND q_0 (Q=0, = DO)            **
+!     **   k_K_s_S/     xk (relative), igvec (3,NGL), occ (NBW),               **
+!     **                eig (NBW, EV), coef (2,NGL,NBW), proj (2,NPRO,NBW)     **
+!     ** COEF ARE THE PLANE-WAVE COEFFICIENTS OF THE EIGENSTATES ON THE G SET  **
+!     ** OF THE K-POINT (HALF SPHERE IF tsuper), PROJ THEIR PROJECTIONS IN     **
+!     ** THE ORDER OF THE INTERNAL ATOMS. ALL NB BANDS ARE WRITTEN (NBW=NB).   **
+!     **************************************************************************
+      USE HDF5
+      USE H5LT
+      IMPLICIT NONE
+      INTEGER(HID_T),INTENT(IN) :: FILE_ID
+      INTEGER(4)    ,INTENT(IN) :: NB,NKPT,NSPIN
+      REAL(8)       ,INTENT(IN) :: OCC(NB,NKPT,NSPIN)
+      REAL(8)       ,INTENT(IN) :: EIG(NB,NKPT,NSPIN)   ! EV
+      REAL(8)       ,INTENT(IN) :: XK(3,NKPT)
+      INTEGER(HID_T)            :: WID,GID
+      INTEGER(HSIZE_T)          :: DIMS1(1),DIMS2(2),DIMS3(3)
+      INTEGER(4)                :: HDFERR
+      INTEGER(4)                :: NAT,NSP,ISP,IAT,IKPT,ISPIN,IB,NBW,J
+      INTEGER(4)                :: NGL,NBK,NPRO,LMNX,NKDIV(3),ISHIFT(3)
+      INTEGER(4)                :: LNXS
+      INTEGER(4)   ,PARAMETER   :: NQDIR=13
+      INTEGER(4)                :: I
+      INTEGER(4)   ,PARAMETER   :: IQDIR(3,NQDIR)=RESHAPE((/1,0,0, 0,1,0, 0,0,1 &
+     &   ,1,1,0, 1,0,1, 0,1,1, 1,-1,0, 1,0,-1, 0,1,-1 &
+     &   ,1,1,1, 1,1,-1, 1,-1,1, -1,1,1/),(/3,NQDIR/))
+      REAL(8)      ,ALLOCATABLE :: DOV(:,:)
+      LOGICAL(4)                :: TSUPER
+      REAL(8)                   :: RBAS(3,3),GBAS(3,3),VOL,Q(3),FMAX
+      REAL(8)      ,ALLOCATABLE :: R0(:,:),ZV(:),WORK(:,:,:)
+      INTEGER(4)   ,ALLOCATABLE :: ISPEC(:),IGVEC(:,:)
+      COMPLEX(8)   ,ALLOCATABLE :: CEIG(:,:),PROJE(:,:),QMAT(:,:)
+      CHARACTER(64)             :: NAME
+!     **************************************************************************
+      CALL CELL$GETR8A('T(0)',9,RBAS)
+      CALL GBASS(RBAS,GBAS,VOL)
+      CALL KPOINTS$GETI4A('DIV',3,NKDIV)
+      CALL KPOINTS$GETI4A('SHIFT',3,ISHIFT)
+      CALL H5GCREATE_F(FILE_ID,'/waves',WID,HDFERR)
+      DIMS1=(/1/)
+      CALL H5LTMAKE_DATASET_INT_F(WID,'nkpt',1,DIMS1,(/NKPT/),HDFERR)
+      CALL H5LTMAKE_DATASET_INT_F(WID,'nspin',1,DIMS1,(/NSPIN/),HDFERR)
+      DIMS1=(/3/)
+      CALL H5LTMAKE_DATASET_INT_F(WID,'nkdiv',1,DIMS1,NKDIV,HDFERR)
+      CALL H5LTMAKE_DATASET_INT_F(WID,'shift',1,DIMS1,ISHIFT,HDFERR)
+      DIMS2=(/3,3/)
+      CALL H5LTMAKE_DATASET_DOUBLE_F(WID,'rbas',2,DIMS2,RBAS,HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(WID,'rbas','units', &
+     &     'bohr; rbas[j] (row j in Python) is lattice vector j',HDFERR)
+      CALL H5LTMAKE_DATASET_DOUBLE_F(WID,'gbas',2,DIMS2,GBAS,HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(WID,'gbas','units', &
+     &     '1/bohr; gbas[j] is reciprocal vector j (2 pi included)',HDFERR)
+!
+!     == ATOMS IN THE INTERNAL ORDER OF THE PROJECTIONS ========================
+      CALL ATOMLIST$NATOM(NAT)
+      ALLOCATE(R0(3,NAT),ISPEC(NAT),ZV(NAT))
+      CALL ATOMLIST$GETR8A('R(0)',0,3*NAT,R0)
+      CALL ATOMLIST$GETI4A('ISPECIES',0,NAT,ISPEC)
+      DO IAT=1,NAT
+        CALL SETUP$ISELECT(ISPEC(IAT))
+        CALL SETUP$GETR8('ZV',ZV(IAT))
+        CALL SETUP$ISELECT(0)
+      ENDDO
+      CALL H5GCREATE_F(WID,'atoms',GID,HDFERR)
+      DIMS2=(/3,NAT/)
+      CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'positions',2,DIMS2,R0,HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'positions','units','bohr, internal order',HDFERR)
+      DIMS1=(/NAT/)
+      CALL H5LTMAKE_DATASET_INT_F(GID,'species',1,DIMS1,ISPEC,HDFERR)
+      CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'zv',1,DIMS1,ZV,HDFERR)
+      CALL H5GCLOSE_F(GID,HDFERR)
+!
+!     == PAW ONE-CENTER MATRICES PER SPECIES ===================================
+!     == STEPS Q TO THE 13 NEIGHBOR DIRECTIONS OF THE K MESH (UP TO SIGN):    ==
+!     == THE FIRST THREE ARE THE STRINGS OF THE BERRY PHASE, THE OTHERS ARE   ==
+!     == USED FOR THE OFF-DIAGONAL DIPOLE MATRIX ELEMENTS OF OPTICAL SPECTRA. ==
+      DIMS2=(/3,NQDIR/)
+      CALL H5LTMAKE_DATASET_INT_F(WID,'qdir',2,DIMS2,IQDIR,HDFERR)
+      CALL H5LTSET_ATTRIBUTE_STRING_F(WID,'qdir','format', &
+     &     'q_J = sum_i qdir[J-1][i] gbas[i]/nkdiv[i], J=1..13; q_0 = 0',HDFERR)
+      CALL SETUP$GETI4('NSP',NSP)
+      DO ISP=1,NSP
+        CALL SETUP$ISELECT(ISP)
+        CALL SETUP$GETI4('LMNX',LMNX)
+        CALL SETUP$ISELECT(0)
+        WRITE(NAME,FMT='("species_",I0)')ISP
+        CALL H5GCREATE_F(WID,TRIM(NAME),GID,HDFERR)
+        ALLOCATE(QMAT(LMNX,LMNX),WORK(2,LMNX,LMNX))
+        DIMS3=(/2,LMNX,LMNX/)
+        DO J=0,NQDIR
+          Q=0.D0
+          IF(J.GT.0) THEN
+            DO I=1,3
+              Q=Q+REAL(IQDIR(I,J),KIND=8)*GBAS(:,I)/REAL(NKDIV(I),KIND=8)
+            ENDDO
+          END IF
+          CALL BERRY_ONECENTER(ISP,Q,LMNX,QMAT)
+          WORK(1,:,:)=REAL(QMAT,KIND=8)
+          WORK(2,:,:)=AIMAG(QMAT)
+          WRITE(NAME,FMT='("q_",I0)')J
+          CALL H5LTMAKE_DATASET_DOUBLE_F(GID,TRIM(NAME),3,DIMS3,WORK,HDFERR)
+        ENDDO
+        DEALLOCATE(QMAT,WORK)
+!       == THE SETUP'S OWN OVERLAP DO(LN,LN'), TO CHECK q_0 ===================
+        CALL SETUP$ISELECT(ISP)
+        CALL SETUP$GETI4('LNX',LNXS)
+        ALLOCATE(DOV(LNXS,LNXS))
+        CALL SETUP$GETR8A('DO',LNXS*LNXS,DOV)
+        CALL SETUP$ISELECT(0)
+        DIMS2=(/LNXS,LNXS/)
+        CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'do',2,DIMS2,DOV,HDFERR)
+        DEALLOCATE(DOV)
+!       == ONE-CENTER GRADIENT FOR THE MOMENTUM MATRIX ELEMENTS (OPTICS) =======
+        ALLOCATE(WORK(3,LMNX,LMNX))
+        CALL BERRY_NABLA(ISP,LMNX,WORK)
+        DIMS3=(/3,LMNX,LMNX/)
+        CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'nabla',3,DIMS3,WORK,HDFERR)
+        CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'nabla','format', &
+     &       'nabla[j][i][a] = <phi_i|d/dx_a|phi_j> - <psphi_i|d/dx_a|psphi_j>',HDFERR)
+        DEALLOCATE(WORK)
+        CALL H5GCLOSE_F(GID,HDFERR)
+      ENDDO
+!
+!     == EIGENSTATES PER K-POINT AND SPIN ======================================
+      DO IKPT=1,NKPT
+        DO ISPIN=1,NSPIN
+!         == ALL BANDS: THE EMPTY ONES ARE NEEDED FOR OPTICAL SPECTRA ============
+          NBW=NB
+          CALL WAVES$EIGSTATESIZE(IKPT,ISPIN,NGL,NBK,NPRO,TSUPER)
+          IF(NGL.EQ.0.OR.NBW.EQ.0) CYCLE
+          ALLOCATE(CEIG(NGL,NBW),PROJE(NPRO,NBW),IGVEC(3,NGL))
+          CALL WAVES$EIGSTATESG(IKPT,ISPIN,NGL,NBW,NPRO,CEIG,PROJE,IGVEC)
+          WRITE(NAME,FMT='("k_",I0,"_s_",I0)')IKPT,ISPIN
+          CALL H5GCREATE_F(WID,TRIM(NAME),GID,HDFERR)
+          DIMS1=(/3/)
+          CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'xk',1,DIMS1,XK(:,IKPT),HDFERR)
+          DIMS1=(/1/)
+          CALL H5LTMAKE_DATASET_INT_F(GID,'tsuper',1,DIMS1,(/MERGE(1,0,TSUPER)/),HDFERR)
+          DIMS1=(/NBW/)
+          CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'occ',1,DIMS1,OCC(1:NBW,IKPT,ISPIN),HDFERR)
+          CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'occ','format', &
+     &         'occupation times k-point weight',HDFERR)
+          CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'eig',1,DIMS1,EIG(1:NBW,IKPT,ISPIN),HDFERR)
+          CALL H5LTSET_ATTRIBUTE_STRING_F(GID,'eig','units','eV',HDFERR)
+          DIMS2=(/3,NGL/)
+          CALL H5LTMAKE_DATASET_INT_F(GID,'igvec',2,DIMS2,IGVEC,HDFERR)
+          ALLOCATE(WORK(2,NGL,NBW))
+          WORK(1,:,:)=REAL(CEIG,KIND=8)
+          WORK(2,:,:)=AIMAG(CEIG)
+          DIMS3=(/2,NGL,NBW/)
+          CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'coef',3,DIMS3,WORK,HDFERR)
+          DEALLOCATE(WORK)
+          ALLOCATE(WORK(2,NPRO,NBW))
+          WORK(1,:,:)=REAL(PROJE,KIND=8)
+          WORK(2,:,:)=AIMAG(PROJE)
+          DIMS3=(/2,NPRO,NBW/)
+          CALL H5LTMAKE_DATASET_DOUBLE_F(GID,'proj',3,DIMS3,WORK,HDFERR)
+          DEALLOCATE(WORK)
+          CALL H5GCLOSE_F(GID,HDFERR)
+          DEALLOCATE(CEIG,PROJE,IGVEC)
+        ENDDO
+      ENDDO
+      CALL H5GCLOSE_F(WID,HDFERR)
+      DEALLOCATE(R0,ISPEC,ZV)
+      RETURN
+      END
+#ENDIF
+!
+!     ..................................................................
+      SUBROUTINE BERRY_NABLA(ISP,LMNX,NABLA)
+!     **************************************************************************
+!     ** PAW ONE-CENTER PART OF THE GRADIENT FOR SPECIES ISP:                 **
+!     **   NABLA(A,I,J)=<PHI_I|D/DX_A|PHI_J>-<PSPHI_I|D/DX_A|PSPHI_J>         **
+!     ** WITH PHI_J(R)=R_J(R)Y_LJ(R^):                                       **
+!     **   D_A(R Y)=R'(R) (X_A/R) Y + R(R)/R (R D_A Y)                        **
+!     **   <I|D_A|J> = INT R^2 R_I R_J' DR * INT Y_I (X_A/R) Y_J DOMEGA       **
+!     **             + INT R R_I R_J DR   * INT Y_I (R D_A Y_J) DOMEGA        **
+!     ** THE ANGULAR INTEGRALS ARE DONE ON A GAUSS-LEGENDRE X UNIFORM GRID,   **
+!     ** R D_A Y FROM CENTRAL DIFFERENCES OF Y(R/|R|) ON THE UNIT SPHERE.     **
+!     **************************************************************************
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)  :: ISP,LMNX
+      REAL(8)   ,INTENT(OUT) :: NABLA(3,LMNX,LMNX)
+      INTEGER(4),PARAMETER   :: NTH=40,NPH=80
+      REAL(8)   ,PARAMETER   :: H=1.D-5
+      INTEGER(4)             :: GID,NR,LNX,LN1,LN2,L1,L2,M1,M2,LM1,LM2,LMN1,LMN2
+      INTEGER(4)             :: LMX,ITH,IPH,IA,IR
+      INTEGER(4),ALLOCATABLE :: LOX(:)
+      REAL(8)   ,ALLOCATABLE :: R(:),AEPHI(:,:),PSPHI(:,:),DAE(:,:),DPS(:,:),AUX(:)
+      REAL(8)   ,ALLOCATABLE :: RAD1(:,:),RAD2(:,:),Y(:),YP(:),YM(:),ANG1(:,:,:),ANG2(:,:,:)
+      REAL(8)   ,ALLOCATABLE :: XG(:),WG(:)
+      REAL(8)                :: PI,CT,ST,PHI,W,N(3),NP(3),NM(3)
+!     **************************************************************************
+      PI=4.D0*ATAN(1.D0)
+      CALL SETUP$ISELECT(ISP)
+      CALL SETUP$GETI4('GID',GID)
+      CALL SETUP$GETI4('NR',NR)
+      CALL SETUP$GETI4('LNX',LNX)
+      ALLOCATE(LOX(LNX),R(NR),AEPHI(NR,LNX),PSPHI(NR,LNX),DAE(NR,LNX),DPS(NR,LNX),AUX(NR))
+      CALL SETUP$GETI4A('LOX',LNX,LOX)
+      CALL SETUP$GETR8A('AEPHI',NR*LNX,AEPHI)
+      CALL SETUP$GETR8A('PSPHI',NR*LNX,PSPHI)
+      CALL SETUP$ISELECT(0)
+      CALL RADIAL$R(GID,NR,R)
+      DO LN1=1,LNX
+        CALL RADIAL$DERIVE(GID,NR,AEPHI(:,LN1),DAE(:,LN1))
+        CALL RADIAL$DERIVE(GID,NR,PSPHI(:,LN1),DPS(:,LN1))
+      ENDDO
+!     == RADIAL INTEGRALS ======================================================
+      ALLOCATE(RAD1(LNX,LNX),RAD2(LNX,LNX))
+      DO LN1=1,LNX
+        DO LN2=1,LNX
+          AUX=R**2*(AEPHI(:,LN1)*DAE(:,LN2)-PSPHI(:,LN1)*DPS(:,LN2))
+          CALL RADIAL$INTEGRAL(GID,NR,AUX,RAD1(LN1,LN2))
+          AUX=R*(AEPHI(:,LN1)*AEPHI(:,LN2)-PSPHI(:,LN1)*PSPHI(:,LN2))
+          CALL RADIAL$INTEGRAL(GID,NR,AUX,RAD2(LN1,LN2))
+        ENDDO
+      ENDDO
+!     == ANGULAR INTEGRALS =====================================================
+      LMX=(MAXVAL(LOX)+1)**2
+      ALLOCATE(Y(LMX),YP(LMX),YM(LMX),ANG1(3,LMX,LMX),ANG2(3,LMX,LMX),XG(NTH),WG(NTH))
+      CALL BERRY_GAULEG(NTH,XG,WG)
+      ANG1=0.D0
+      ANG2=0.D0
+      DO ITH=1,NTH
+        CT=XG(ITH)
+        ST=SQRT(MAX(0.D0,1.D0-CT**2))
+        DO IPH=1,NPH
+          PHI=2.D0*PI*(REAL(IPH,KIND=8)-0.5D0)/REAL(NPH,KIND=8)
+          W=WG(ITH)*2.D0*PI/REAL(NPH,KIND=8)
+          N=(/ST*COS(PHI),ST*SIN(PHI),CT/)
+          CALL SPHERICAL$YLM(LMX,N,Y)
+          DO IA=1,3
+            NP=N
+            NP(IA)=NP(IA)+H
+            NM=N
+            NM(IA)=NM(IA)-H
+            CALL SPHERICAL$YLM(LMX,NP/SQRT(SUM(NP**2)),YP)
+            CALL SPHERICAL$YLM(LMX,NM/SQRT(SUM(NM**2)),YM)
+            DO LM2=1,LMX
+              DO LM1=1,LMX
+                ANG1(IA,LM1,LM2)=ANG1(IA,LM1,LM2)+W*Y(LM1)*N(IA)*Y(LM2)
+                ANG2(IA,LM1,LM2)=ANG2(IA,LM1,LM2)+W*Y(LM1)*(YP(LM2)-YM(LM2))/(2.D0*H)
+              ENDDO
+            ENDDO
+          ENDDO
+        ENDDO
+      ENDDO
+!     == ASSEMBLE ==============================================================
+      NABLA=0.D0
+      LMN1=0
+      DO LN1=1,LNX
+        L1=LOX(LN1)
+        DO M1=1,2*L1+1
+          LMN1=LMN1+1
+          LM1=L1**2+M1
+          LMN2=0
+          DO LN2=1,LNX
+            L2=LOX(LN2)
+            DO M2=1,2*L2+1
+              LMN2=LMN2+1
+              LM2=L2**2+M2
+              DO IA=1,3
+                NABLA(IA,LMN1,LMN2)=RAD1(LN1,LN2)*ANG1(IA,LM1,LM2) &
+     &                             +RAD2(LN1,LN2)*ANG2(IA,LM1,LM2)
+              ENDDO
+            ENDDO
+          ENDDO
+        ENDDO
+      ENDDO
+      DEALLOCATE(LOX,R,AEPHI,PSPHI,DAE,DPS,AUX,RAD1,RAD2,Y,YP,YM,ANG1,ANG2,XG,WG)
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE BERRY_GAULEG(N,X,W)
+!     ** GAUSS-LEGENDRE POINTS AND WEIGHTS ON [-1,1] (NEWTON ITERATION) **
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)  :: N
+      REAL(8)   ,INTENT(OUT) :: X(N),W(N)
+      INTEGER(4)             :: I,J,IT
+      REAL(8)                :: Z,P1,P2,P3,PP,PI
+      PI=4.D0*ATAN(1.D0)
+      DO I=1,(N+1)/2
+        Z=COS(PI*(REAL(I,KIND=8)-0.25D0)/(REAL(N,KIND=8)+0.5D0))
+        DO IT=1,100
+          P1=1.D0
+          P2=0.D0
+          DO J=1,N
+            P3=P2
+            P2=P1
+            P1=((2.D0*J-1.D0)*Z*P2-(J-1.D0)*P3)/REAL(J,KIND=8)
+          ENDDO
+          PP=N*(Z*P1-P2)/(Z*Z-1.D0)
+          Z=Z-P1/PP
+          IF(ABS(P1/PP).LT.1.D-15) EXIT
+        ENDDO
+        X(I)=-Z
+        X(N+1-I)=Z
+        W(I)=2.D0/((1.D0-Z*Z)*PP*PP)
+        W(N+1-I)=W(I)
+      ENDDO
+      RETURN
+      END
+!
+!     ..................................................................
+      SUBROUTINE BERRY_ONECENTER(ISP,Q,LMNX,QMAT)
+!     **************************************************************************
+!     ** PAW ONE-CENTER PART OF <PSI|E^(-IQ.R)|PSI'> FOR SPECIES ISP, RELATIVE **
+!     ** TO THE ATOM CENTER:                                                  **
+!     **   QMAT(I,J)=<PHI_I|E^(-IQ.R)|PHI_J>-<PSPHI_I|E^(-IQ.R)|PSPHI_J>      **
+!     ** WITH E^(-IQ.R)=4PI SUM_L (-I)^L J_L(QR) Y_L(R^) Y_L(Q^).             **
+!     ** AT Q=0 THIS IS THE PAW OVERLAP DO.                                   **
+!     **************************************************************************
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)  :: ISP,LMNX
+      REAL(8)   ,INTENT(IN)  :: Q(3)
+      COMPLEX(8),INTENT(OUT) :: QMAT(LMNX,LMNX)
+      COMPLEX(8),PARAMETER   :: CI=(0.D0,1.D0)
+      INTEGER(4)             :: GID,NR,LNX,LN1,LN2,L1,L2,M1,M2,LM1,LM2,LMN1,LMN2
+      INTEGER(4)             :: L3,M3,LM3,LMAX,IR
+      INTEGER(4),ALLOCATABLE :: LOX(:)
+      REAL(8)   ,ALLOCATABLE :: R(:),AEPHI(:,:),PSPHI(:,:),AUX(:),BES(:,:)
+      REAL(8)   ,ALLOCATABLE :: RADINT(:,:,:),YQ(:)
+      REAL(8)                :: QABS,PI,CG,SVAR
+      COMPLEX(8)             :: CSVAR
+!     **************************************************************************
+      PI=4.D0*ATAN(1.D0)
+      CALL SETUP$ISELECT(ISP)
+      CALL SETUP$GETI4('GID',GID)
+      CALL SETUP$GETI4('NR',NR)
+      CALL SETUP$GETI4('LNX',LNX)
+      ALLOCATE(LOX(LNX),R(NR),AEPHI(NR,LNX),PSPHI(NR,LNX),AUX(NR))
+      CALL SETUP$GETI4A('LOX',LNX,LOX)
+      CALL SETUP$GETR8A('AEPHI',NR*LNX,AEPHI)
+      CALL SETUP$GETR8A('PSPHI',NR*LNX,PSPHI)
+      CALL SETUP$ISELECT(0)
+      CALL RADIAL$R(GID,NR,R)
+      LMAX=2*MAXVAL(LOX)
+      QABS=SQRT(SUM(Q**2))
+      ALLOCATE(BES(NR,0:LMAX),YQ((LMAX+1)**2))
+      DO L3=0,LMAX
+        DO IR=1,NR
+          CALL SPECIALFUNCTION$BESSEL(L3,QABS*R(IR),BES(IR,L3))
+        ENDDO
+      ENDDO
+      YQ=0.D0
+      IF(QABS.GT.1.D-12) THEN
+        CALL SPHERICAL$YLM((LMAX+1)**2,Q/QABS,YQ)
+      ELSE
+        YQ(1)=1.D0/SQRT(4.D0*PI)
+      END IF
+!     == RADIAL INTEGRALS ======================================================
+      ALLOCATE(RADINT(LNX,LNX,0:LMAX))
+      DO L3=0,LMAX
+        DO LN1=1,LNX
+          DO LN2=1,LNX
+            AUX(:)=R(:)**2*(AEPHI(:,LN1)*AEPHI(:,LN2)-PSPHI(:,LN1)*PSPHI(:,LN2)) &
+     &            *BES(:,L3)
+            CALL RADIAL$INTEGRAL(GID,NR,AUX,RADINT(LN1,LN2,L3))
+          ENDDO
+        ENDDO
+      ENDDO
+!     == ANGULAR PART ==========================================================
+      QMAT=(0.D0,0.D0)
+      LMN1=0
+      DO LN1=1,LNX
+        L1=LOX(LN1)
+        DO M1=1,2*L1+1
+          LMN1=LMN1+1
+          LM1=L1**2+M1
+          LMN2=0
+          DO LN2=1,LNX
+            L2=LOX(LN2)
+            DO M2=1,2*L2+1
+              LMN2=LMN2+1
+              LM2=L2**2+M2
+              CSVAR=(0.D0,0.D0)
+              DO L3=ABS(L1-L2),L1+L2
+                DO M3=1,2*L3+1
+                  LM3=L3**2+M3
+                  IF(ABS(YQ(LM3)).LT.1.D-14) CYCLE
+                  CALL SPHERICAL$GAUNT(LM1,LM2,LM3,CG)
+                  IF(CG.EQ.0.D0) CYCLE
+                  CSVAR=CSVAR+(-CI)**L3*YQ(LM3)*CG*RADINT(LN1,LN2,L3)
+                ENDDO
+              ENDDO
+              QMAT(LMN1,LMN2)=4.D0*PI*CSVAR
+            ENDDO
+          ENDDO
+        ENDDO
+      ENDDO
+      IF(LMN1.NE.LMNX) THEN
+        CALL ERROR$MSG('LMNX INCONSISTENT')
+        CALL ERROR$STOP('BERRY_ONECENTER')
+      END IF
+      DEALLOCATE(LOX,R,AEPHI,PSPHI,AUX,BES,YQ,RADINT)
       RETURN
       END
 

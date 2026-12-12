@@ -21,6 +21,39 @@
   extended XYZ and DeePMD output with energy, forces, virial and
   magnetic moments. Each frame carries a hash of the level of theory.
   Mixed levels of theory are refused and unconverged frames dropped.
+- Certified convergence in every run: after the SCF stops at a fixed
+  geometry, the mixer restarts from the converged orbitals and the SCF
+  converges again (C1 descent probe, `!PSIDYN CERTIFY=T`, the default).
+  A premature stop is detected, and the run continues to the lower state.
+  The verdict is in the `.prot` status and in `results.h5`
+  (`/results/c1_verdict`).
+- Berry-phase polarization and Born effective charges: `!HDF5OUT
+  WAVES=T` writes the eigenstates and the PAW one-center matrices, and
+  `vespaw.berry` computes the polarization and `born_charges` (MgO PBE:
+  Z*(O) = −2.00, VASP −1.995). `vespaw.phonons.run_phonopy` takes
+  them with the dielectric tensor for the LO–TO correction.
+- Faster molecular dynamics and NEB through the socket: the variational
+  mixer starts every new geometry from the Hamiltonian extrapolated to
+  second order from the three previous ones (`!PSIDYN EXTRAPOLATE=T`, the
+  default). Si₈ MD: 7.3 instead of 13.8 SCF iterations per step, half the
+  wall time, same energy conservation.
+- Partial HM for large cells (`!PSIDYN PREMIXER='PULAY' PRETOL=`): a
+  density mixer runs first and the variational mixer takes over for the
+  final approach.
+- Optical spectra in the independent-particle approximation
+  (`vespaw.optics`): dielectric tensor, absorption coefficient and the
+  clamped-ion ε∞, with PAW momentum matrix elements (Si: ε∞ = 13.90,
+  VASP 13.87).
+- Automated search for electronic states (`vespaw explore`): collinear
+  magnetic orders distinct under the space group plus orbital-occupation
+  seeds for d and f shells, each run as a biased start, a variational
+  restart and a C1 descent probe, locally or as a Slurm array. The report
+  groups the endpoints into states up to symmetry. Validated on NiO and
+  CoO.
+- Molecular dynamics and nudged elastic band through the ASE socket
+  validated: Si₈ NVE at 1000 K drifts 0.28 meV/atom/ps, and the NH₃
+  climbing-image barrier (0.2610 eV) equals the relaxed saddle point
+  (0.2611 eV).
 - DFT-D3 (zero and Becke–Johnson damping) and DFT-D4 dispersion, block
   `!CONTROL!DFT!DISPERSION`, with VASP 6.4 conventions. Energies, forces
   and stress, D3 equal to VASP Edisp, D4 equal to the dftd4 library.

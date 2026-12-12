@@ -122,6 +122,9 @@ class Result:
     converged: Optional[bool] = None        # schema 2: True only for the final
                                             # state of a run that converged
     stop_reason: Optional[str] = None
+    c1_verdict: Optional[str] = None        # C1 descent probe: PASS, FAIL,
+                                            # UNFINISHED, OFF or NOT RUN
+    c1_energy_change: Optional[float] = None  # eV, final minus first SCF stop
 
     @property
     def gap(self) -> Optional[float]:
@@ -164,6 +167,9 @@ class Result:
                 extra[k] = r[k][()] if k in r else None
             extra["converged"] = bool(r["converged"][0]) if "converged" in r else None
             extra["stop_reason"] = _str(r["stop_reason"][()]) if "stop_reason" in r else None
+            extra["c1_verdict"] = _str(r["c1_verdict"][()]) if "c1_verdict" in r else None
+            extra["c1_energy_change"] = (float(r["c1_energy_change"][0])
+                                         if "c1_energy_change" in r else None)
             energy = float(r["energy"][0])
             forces = r["forces"][()]
             positions = f["structure/positions"][()]
@@ -208,6 +214,8 @@ class Result:
         atoms.info["vespaw_names"] = ",".join(self.species)
         if self.converged is not None:
             atoms.info["converged"] = self.converged
+        if self.c1_verdict is not None:
+            atoms.info["c1_verdict"] = self.c1_verdict
         props = {"energy": self.energy, "free_energy": self.energy,
                  "forces": np.asarray(self.forces)}
         if self.stress is not None:

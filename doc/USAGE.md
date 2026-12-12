@@ -106,6 +106,54 @@ Output files:
 `!HDF5OUT READ=T FILE='results.h5' !END` in `!CONTROL` writes the results
 also to an HDF5 file, which the Python API reads (§5).
 
+### Certified convergence (C1 descent probe)
+
+When the SCF stops at a fixed geometry (optimizers `DAV`, `RMM` and `CG`),
+VESPAW restarts the mixer from the converged orbitals, as a new run from
+the restart file would, and converges again. A local minimum does not
+lose energy on the way back. If the energy drops by more than
+`C1TOL[EV]` (default 0.5 meV) the first stop was premature: the run
+continues from the lower state and probes again, at most `C1MAXPROBE`
+times (default 3). The probe usually costs 2 to 6 iterations.
+
+```
+!PSIDYN OPTIMIZER='DAV' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T
+        CERTIFY=T C1TOL[EV]=0.0005 C1MAXPROBE=3 !END
+```
+
+The verdict is in the status section and the summary of the `.prot` file
+(`Certification (C1): PASS, 1 probe(s), E(final)-E(first stop) ...`) and in
+`results.h5` (`/results/c1_verdict`, `c1_energy_change`, `c1_probes`,
+`c1_tol`), read by Python as `Result.c1_verdict`:
+
+- `PASS`: the returned state did not lose energy in its last probe. With
+  more than one probe, the earlier stops were premature and the energy
+  change shows by how much.
+- `FAIL`: it still dropped after `C1MAXPROBE` probes.
+- `UNFINISHED`: `NSTEP` or a stop signal ended the run during a probe.
+- `OFF` (`CERTIFY=F`) and `NOT RUN` (friction dynamics, EDFT, socket and
+  L-BFGS runs, which stop through their own criteria).
+
+With `MIXER='VARIATIONAL'` the probe is exactly the restart test of the
+certification paper: the first Hamiltonian is the one of the returned
+orbitals. Density mixers (Pulay, Anderson) only forget their history.
+
+### Partial HM for large cells
+
+In large cells the line search of the variational mixer rejects more
+trial steps far from the solution (37% in an 80-atom oxide, 3 to 5% in
+small cells). `PREMIXER` lets a density mixer do the first part of the
+SCF: it runs until its density residual falls below `PRETOL`, and then
+`MIXER='VARIATIONAL'` takes over for the final approach, so the C1 probe
+and the variational stop still apply.
+
+```
+!PSIDYN OPTIMIZER='DAV' MIXER='VARIATIONAL' PREMIXER='PULAY' PRETOL=1.E-4
+        SAFEORTHO=T STOP=T !END
+```
+
+`PREMIXER` takes `'PULAY'` or `'ANDERSON'`. The default is no pre-phase.
+
 ## 4. YAML input
 
 For a standard plane-wave calculation (functional, cutoff, k-points,
@@ -204,6 +252,14 @@ a socket (i-PI protocol). VESPAW continues the SCF from the wave functions
 of the previous geometry, so a relaxation, NEB or molecular-dynamics run
 does not restart from scratch at every step.
 
+At every new geometry the variational mixer does not start from the
+Hamiltonian of the last geometry but from one extrapolated to second order
+from the three previous geometries, with the coefficients fitted to the
+atomic displacements (`!PSIDYN EXTRAPOLATE=T`, the default). In NVE
+dynamics of Si₈ this halves the SCF iterations per step (7.3 instead of
+13.8) and the wall time, with the same energy conservation.
+`EXTRAPOLATE=F` turns it off.
+
 ```python
 from ase.build import bulk
 from ase.optimize import BFGS
@@ -272,10 +328,48 @@ ph3.init_phph_interaction(); ph3.run_thermal_conductivity(temperatures=[300])
 Choose the k-point mesh for the supercell (`supercell_kpts` keeps the
 density of a unit-cell mesh) and keep the SCF tight (the calculator
 defaults are meant for forces). Polar materials need the Born charges
-and dielectric constant for the non-analytic correction, which VESPAW
-does not compute yet.
+and the dielectric constant for the non-analytic (LO–TO) correction:
+`run_phonopy(..., born=Z, epsilon=eps)` with the results of the next
+section.
 
 Install with `pip install phonopy phono3py`.
+
+### Polarization, Born charges and optical spectra
+
+`!CONTROL!HDF5OUT READ=T FILE='results.h5' WAVES=T !END` adds the
+eigenstates, their PAW projections and the one-center matrices
+<φ|e^{-iq·r}|φ> − <φ̃|e^{-iq·r}|φ̃> to `results.h5` (serial runs with fixed
+occupations and collinear spin, no `SYMMETRY=T`). From these,
+`vespaw.berry` computes the Berry-phase polarization and
+`vespaw.optics` the independent-particle dielectric function.
+
+```python
+from ase.build import bulk
+from vespaw import berry, optics
+from vespaw.phonons import run_phonopy
+
+mgo = bulk("MgO", "rocksalt", a=4.2565)
+born = berry.born_charges(mgo, directory="mgo_born", displacement=0.01,
+                          xc="PBE", cutoff=30, kpts=(4, 4, 4))
+print(born["Z_asr"], born["asr_error"])     # Z* in units of e, (nat, 3, 3)
+
+p = berry.polarization("run/results.h5")    # P in e/bohr^2 and C/m^2
+eps = optics.dielectric("dense_run/results.h5", broadening=0.1)
+print(eps["eps_inf"])                       # clamped-ion eps_inf, (3, 3)
+optics.write_spectrum(eps, "eps.dat")       # omega, eps1, eps2, alpha
+```
+
+- **Born charges.** `born_charges` displaces each atom by ±`displacement`
+  (Å) along x, y and z and restarts every run from the orbitals of the
+  undisplaced crystal. `Z_asr` has the acoustic sum rule imposed. The
+  polarization itself is defined modulo a quantum, only differences are
+  physical, and the finite differences remove the quantum.
+- **Optical spectra.** The dipole matrix elements come from the PAW
+  momentum (plane-wave part plus one-center terms). Use a dense k mesh
+  and empty bands (`!OCCUPATIONS EMPTY=`) for the energy range of
+  interest. Si on a 10×10×10 mesh: ε∞ = 13.90, VASP LOPTICS 13.87. There are no local-field and no excitonic effects,
+  so `eps_inf` is typically 5 to 10 % above a calculation with local
+  fields (a finite-field route is planned).
 
 ### Searching for electronic states
 
