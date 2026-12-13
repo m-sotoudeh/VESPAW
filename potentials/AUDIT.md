@@ -6,7 +6,7 @@ Files not listed there are older versions or candidates. Do not use them for pro
 
 ## Solid-state benchmark (2026-12-02)
 
-Protocol (`regression_hard/setup_verification`, `acwf.py`): ACWF unaries, PBE, fcc and bcc, 7 volumes
+Protocol: ACWF unaries, PBE, fcc and bcc, 7 volumes
 at 94-106 % of the all-electron V0, 80 Ry, Mermin 500 K, k-spacing 0.15/AA (one mesh for all 7 volumes,
 set at V0, as in ACWF), Birch-Murnaghan fit.
 Reference: the all-electron average of the ACWF verification (Bosoni et al., Nat. Rev. Phys. 6, 45 (2024)).
@@ -175,9 +175,7 @@ a wrong energy.
   Cl XO -0.13 %. The noble-gas oxides are barely bound (B0 0.4-14 GPa, E(V) spans 1-3 meV over the
   EOS range): He -2.39/-0.11, Ne -3.79/-2.42, Ar +0.47/-1.18 %, with clean fits (jackknife spread
   0.2-0.8 %), so a sub-meV energy error moves V0 by percent; their metal benchmarks are within 0.5 %.
-- Rejected and untested candidate files are kept in `regression_hard/setup_verification/candidates/`
-  (the MATCHAE test files as `<el>_hbs_v1_matchae`, the Cu radius and pseudo-core scans as
-  `cu_vl_*`, `cu_fc_*`, `cu_ae*`).
+- Rejected and untested candidate setups are kept in the development repository, not in the release.
 
 ### Open
 

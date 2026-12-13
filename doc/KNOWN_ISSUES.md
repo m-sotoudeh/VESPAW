@@ -65,17 +65,25 @@ occupations (`OPTIMIZER='EDFT' MIXER='VARIATIONAL'`).
 
 ## PAW setup library (`potentials`)
 
-A lattice-constant benchmark of 23 elemental solids (PBE, 60 Ry,
-compared with all-electron values) is in progress:
+`potentials/RECOMMENDED.txt` names one setup per element. The recommended
+setups are benchmarked against the all-electron equations of state of the
+ACWF verification study (fcc and bcc crystals, PBE), with the results in
+`potentials/AUDIT.md`. Of the 105 elements, 42 are graded excellent or good,
+35 fair and 12 poor, and 16 are not yet benchmarked.
 
-- within 1%: Al, Ag, C, Ca, Cu (−0.7%, cause under investigation), Ir,
-  K, Li, Mo, Na, Nb, Si, Sr, V;
-- too large an error: Pd `pd_ndlss_v0` (+12.6%), Sn `sn_ndlss_sc_v0`
-  (−7.5%), Ge `ge_ndlss_sc_v0` (+2.6%), Au `au_hbs_v1` (+1.3%);
-- not yet benchmarked: Pt `pt_hbs_sc_v1` and Rh `rh_hbs_sc_v1` (their
-  construction stopped in the benchmark; fixed on 2026-10-02);
-- failing: Ta and W `*_ndlss_sc_v0` (spurious deep states), Ba
-  `ba_hbs_sc_v1` (SCF does not converge).
+- **Poor grades.** Ag, Ge, Hg, Sb, Se and Sn deviate by the same amount
+  (within 0.25 %) when the same protocol is run with an independent PAW
+  code and its own datasets, so their grade reflects the protocol
+  (smearing, k-points) rather than the setup. The lanthanides Pm, Sm, Gd,
+  Tb, Dy and Ho are up to 1.5 % off in volume.
+- **Not yet benchmarked:** the 5d metals Hf, Ta, W, Re, Os, Ir and Pt,
+  whose setups were replaced recently, the heavy actinides Bk to Lr, and
+  Rf and Ha.
+- A runtime check stops a calculation whose self-consistent state
+  collapses into a ghost state of a setup (error `SCF-404`, see
+  `ERRORS.md`) instead of returning a wrong energy.
+- The full ACWF verification (four unaries and six oxides for every
+  element) is in progress.
 
 Validate a setup for your system before production use; the setups in
 `testsuite/` are validated.
@@ -91,10 +99,11 @@ Validate a setup for your system before production use; the setups in
 
 ## Performance
 
-- **Plane waves at Γ are not halved.** Time-reversal symmetry is
-  recognized but not used to store half the coefficients (as VASP's
-  `vasp_gam` does). Together with other open items this makes VESPAW
-  noticeably slower than VASP for comparable systems.
+- **Γ-point half storage is opt-in.** At Γ, `!CONTROL!DFT GAMMASUPER=T`
+  stores each real band on half of the plane-wave sphere (Si₆₄ 1.7 times
+  faster). It is not the default, and the plane-wave hybrids (`!FOCK`)
+  do not support it yet. Per SCF iteration VESPAW is still slower than
+  mature plane-wave codes for comparable systems.
 - **DM is slower than HM** for large or antiferromagnetic cells
   (64-atom Si: 303 vs 20 iterations). Prefer HM there.
 
