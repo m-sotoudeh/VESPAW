@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Variational SCF (`MIXER='VARIATIONAL'`): after a rejected trial point
+  whose potential residual is ten times smaller than that of the last
+  accepted point, the Anderson step also extrapolates the one-center
+  Hamiltonian and the τ-potential, which before converged only by the
+  damped step. fcc Al with 12³ k-points and `SYMMETRY=T` now needs 14
+  instead of 67 steps. Always extrapolating them was tried and slows
+  down the onsite hybrids, so the old step stays the default until the
+  rejection is seen.
+- Variational SCF: when the potential residual has not fallen for six
+  accepted steps, the optimizer restarts from the output Hamiltonian (at
+  most three times per geometry). This removes the residual floor of
+  cells with vacuum (water layer in an 18 Å cell: 49 instead of 69
+  steps, same energy). Over the regression suite the number of SCF steps
+  drops from 2635 to 2554 and the number of rejected trials from 157 to
+  124. All results are unchanged within the tolerances.
 - Fixed: forces and stress of the onsite hybrids (PBE0r, PBE-SL0r,
   SCAN0r, r²SCAN0r) lacked the dependence of the local orbitals on the
   atomic positions and the cell (the screened structure constants enter

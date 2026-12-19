@@ -11,16 +11,18 @@ occupations (`OPTIMIZER='EDFT' MIXER='VARIATIONAL'`).
 
 - **Cells with large vacuum.** The variational optimizer realigns the
   potential gauge and fixes the potential in empty space, which makes
-  slabs and molecules converge. A residual floor from the gradient-
-  corrected XC potential in the density tail remains: for a water layer
-  in an 18 Å cell (`h2o_dipole`) HM stops 0.7 meV above friction
-  dynamics with Davidson and about 6 meV above with RMM-DIIS or CG;
-  DM agrees with friction dynamics within 16 µeV. If a molecule or slab stalls, a softer Kerker
-  filter (`MIXG0SQ=0.1`) helps; for µHa accuracy, finish with
-  `OPTIMIZER='MD'`. The same floor, about 10⁻⁵ H and different from
-  geometry to geometry, stops an L-BFGS relaxation of a molecule near
-  0.05 eV/Å (H2O in a 10 Å box); relax molecules and slabs with
-  `MIXER='PULAY'` (H2O then converges to 0.004 eV/Å in 7 geometries).
+  slabs and molecules converge. The gradient-corrected XC potential in
+  the density tail (10⁻⁴ to 10⁻² e/bohr³) changes from step to step
+  faster than the damped step can follow, and the potential residual
+  levels off. Since 2026-12-19 the optimizer restarts from the output
+  Hamiltonian when the residual has not fallen for six accepted steps
+  (at most three times per geometry). For a water layer in an 18 Å cell
+  (`h2o_dipole`) HM then needs 49 instead of 69 steps and agrees with
+  friction dynamics within 0.4 µH. The same floor, about 10⁻⁵ H and
+  different from geometry to geometry, stopped an L-BFGS relaxation of
+  a molecule near 0.05 eV/Å (H2O in a 10 Å box, not yet retested with
+  the restart). Relax molecules and slabs with `MIXER='PULAY'` (H2O then
+  converges to 0.004 eV/Å in 7 geometries).
 - **L-BFGS limitations.** `!RDYN OPTIMIZER='LBFGS'` supports frozen
   atoms (`!CONSTRAINTS !FREEZE`) but refuses other constraints. The
   history is kept in the restart file only if the reference cell and the
@@ -37,18 +39,14 @@ occupations (`OPTIMIZER='EDFT' MIXER='VARIATIONAL'`).
 - **Orbital-dependent hybrids in large magnetic cells.** The onsite
   exact-exchange operator is built from the current orbitals and is not
   a variable of HM. For MgMn2O4 (56 atoms, PBE0r) the energy of a
-  Hamiltonian then depends on how well the eigenstates are converged,
-  and the line search cycles (half of all trial steps rejected, no
-  convergence in 300 steps). Keeping the orbitals of the best point
+  Hamiltonian then depends on the orbitals it is evaluated with:
+  evaluated again from other orbitals, the Hamiltonian of the lowest
+  accepted point gives an energy 0.2 to 0.3 H higher. The line search
+  therefore cycles (half of all trial steps rejected, no convergence in
+  300 steps). Keeping the orbitals of the best point
   (`VESPAW_VARMIX_BESTPSI=1`) lowers the energy but does not remove the
-  cycle. CaMnO3-δ and NiO converge normally.
-- **Symmetry with dense k meshes.** fcc Al with 12³ k-points and
-  `SYMMETRY=T` converges to the right energy but needs 69 instead of 17
-  iterations (23 rejected steps). The 8³ case of the suite is unaffected.
-  The rejected trial points have a small potential residual but an energy
-  well above the minimum, so some quantity that the residual does not
-  measure is not yet converged there. More Davidson sweeps per step do
-  not change this.
+  cycle, and the 2026-12-19 changes to the Anderson step do not help
+  either. CaMnO3-δ and NiO converge normally.
 - **PBE-SL0r ghost states at unphysical densities.** Far from
   self-consistency, the one-center SCAN-L double counting can produce
   deep spurious eigenstates (−70 to −100 eV). Start PBE-SL0r from a
