@@ -1,0 +1,52 @@
+{
+  "description": "Si diamond with SI2 displaced by 0.05 AA (r2SCAN, orbital tau, 4x4x4 k, 25 Ry): analytical meta-GGA stress (grid XC terms and the orbital tau term) against a central finite difference of the energy at a fixed plane-wave basis (strain +-0.1%, cutoff scaled by (1+eps)^-2). Before 2026-12-16 the meta-GGA XC stress was missing entirely (dE/deps off by ~2.9 H).",
+  "inputs": [
+    "si.cntl",
+    "si.strc"
+  ],
+  "timeout": 3600,
+  "defaults": {
+    "@NSTEP@": "300",
+    "@PSIDYN@": "OPTIMIZER='DAV' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12",
+    "@LUNIT@": "1.0",
+    "@X2@": "1.4075000000",
+    "@EPW@": "25."
+  },
+  "runs": {
+    "dav_var": {
+      "subs": {}
+    },
+    "sp": {
+      "subs": {
+        "@LUNIT@": "1.001",
+        "@EPW@": "24.9500749001"
+      }
+    },
+    "sm": {
+      "subs": {
+        "@LUNIT@": "0.999",
+        "@EPW@": "25.0500751001"
+      }
+    }
+  },
+  "checks": [
+    {
+      "run": "dav_var",
+      "quantity": "energy",
+      "value": -7.9190964401,
+      "tol": 2e-06,
+      "reference": "2026-12-16, fd_paper si_r2scan"
+    }
+  ],
+  "fd": [
+    {
+      "quantity": "dedeps_trace",
+      "run": "dav_var",
+      "plus": "sp",
+      "minus": "sm",
+      "step": 0.001,
+      "factor": 1.0,
+      "tol": 5e-05
+    }
+  ]
+}

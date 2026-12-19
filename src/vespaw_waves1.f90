@@ -167,6 +167,7 @@ TYPE(EXTERNALPOINTER_TYPE):: EXTPNTR
 LOGICAL(4)                :: TFIXRHO=.FALSE.
 LOGICAL(4)                :: TWRITERHO=.FALSE.
 CHARACTER(8)              :: OPTIMIZERTYPE='MD'  ! SWITCH FOR CONJUGATE GRADIENT OR DYNAMICS
+CHARACTER(8)              :: STARTWAVE='RANDOM'  ! COLD START: 'RANDOM' OR 'ATOMIC' (WAVES$ATOMICSTART)
 CHARACTER(16)             :: MIXERTYPE='VARIATIONAL' ! MIXER FOR CG/DAV/RMM/EDFT: 'VARIATIONAL', 'PULAY' OR 'ANDERSON'
 CHARACTER(16)             :: PREMIXER=' '   ! !PSIDYN PREMIXER: DENSITY MIXER BEFORE MIXER='VARIATIONAL'
 REAL(8)                   :: PRETOL=1.D-4   ! !PSIDYN PRETOL: SWITCH WHEN ITS RESIDUAL IS BELOW
@@ -1248,7 +1249,14 @@ END MODULE WAVES_MODULE
       CHARACTER(*),INTENT(IN) :: ID
       CHARACTER(*),INTENT(IN) :: VAL
 !     **************************************************************************
-      IF(ID.EQ.'RSTRTTYPE') THEN
+      IF(ID.EQ.'STARTWAVE') THEN
+        IF(VAL.NE.'RANDOM'.AND.VAL.NE.'ATOMIC') THEN
+          CALL ERROR$MSG('!PSIDYN STARTWAVE MUST BE ''RANDOM'' OR ''ATOMIC''')
+          CALL ERROR$CHVAL('VAL',VAL)
+          CALL ERROR$STOP('WAVES$SETCH')
+        END IF
+        STARTWAVE=VAL
+      ELSE IF(ID.EQ.'RSTRTTYPE') THEN
         IF(VAL.NE.'DYNAMIC'.AND.VAL.NE.'STATIC') THEN
           CALL ERROR$MSG('VALUE NOT RECOGNIZED')
           CALL ERROR$MSG('ALLOWED VALUES ARE "STATIC" AND "DYNAMIC"')
@@ -2498,6 +2506,7 @@ END MODULE WAVES_MODULE
 !     ==  RECEIVE POTENTIALS FROM NTBO INTERFACE                      ==
 !     ================================================================== 
                                CALL TIMING$CLOCKON('WAVES$FROMNTBO')
+      CALL LMTO$SETL4('DEDSBAR',(TFORCEEVERY.OR.TSTRESS).AND.(TFORCE.OR.TSTRESS))
       CALL WAVES$FROMNTBO()
                                CALL TIMING$CLOCKOFF('WAVES$FROMNTBO')
 !
@@ -2537,6 +2546,12 @@ END MODULE WAVES_MODULE
           IF(TSTRESS) STRESS=STRESS+STRESS1
           DEALLOCATE(FORCET)
         END IF
+!       == ONSITE HYBRIDS: STRUCTURE DEPENDENCE OF THE LOCAL ORBITALS ======
+        ALLOCATE(FORCET(3,NAT))
+        CALL LMTO$FORCE(NAT,TSTRESS,FORCET,STRESS1)
+        FORCE=FORCE+FORCET
+        IF(TSTRESS) STRESS=STRESS+STRESS1
+        DEALLOCATE(FORCET)
         END IF
 !WRITE(*,FMT='("PRO STRESS ",3F15.7)')STRESS1(1,:)
 !WRITE(*,FMT='("PRO STRESS ",3F15.7)')STRESS1(2,:)
@@ -3835,6 +3850,9 @@ CALL TIMING$CLOCKOFF('W:EXPECT')
       REAL(8)                :: EKIN1
       REAL(8)                :: STRESS1(3,3)
       LOGICAL(4)             :: TSTRESS
+      REAL(8)                :: TMAT(3,3),STRESSTAU(3,3)
+      REAL(8)                :: RBAS(3,3),GBAS(3,3),CELLVOL
+      INTEGER(4)             :: NR
 !REDUCEKPOINTS UP TO HERE
       REAL(8)   ,ALLOCATABLE :: OCC(:,:,:) !(NBX,NKPTL,NSPIN)
 !     ******************************************************************      
@@ -3855,6 +3873,7 @@ CALL TIMING$CLOCKOFF('W:EXPECT')
 !     ==================================================================
       EKIN=0.D0
       STRESS(:,:)=0.D0
+      STRESSTAU(:,:)=0.D0
       DO IKPT=1,NKPTL
         DO ISPIN=1,NSPIN
           CALL WAVES_SELECTWV(IKPT,ISPIN)
@@ -3868,9 +3887,24 @@ CALL TIMING$CLOCKOFF('W:EXPECT')
       &                         ,TBUCKET,GSET%BUCKET,GSET%DBUCKET)
           EKIN  =EKIN  +EKIN1
           STRESS=STRESS+STRESS1
+!         == META-GGA: ORBITAL PART OF THE STRESS OF E_XC[TAU] ==========
+!         == -INT VTAU_SIGMA SUM_N F_N RE[D_I PSI^* D_J PSI] (SEE      ==
+!         == WAVES_TAUSTRESS). VTAU_W IS PER SPIN CHANNEL HERE.        ==
+          IF(TSTRESS.AND.LTSCANDELOC) THEN
+            CALL WAVES_TAUSTRESS(NGL,MAP%NRL,NDIM,NB,NBH,OCC(1,IKPT,ISPIN) &
+     &                          ,THIS%PSI0,VTAU_W(:,ISPIN),TMAT)
+            STRESSTAU=STRESSTAU+TMAT
+          END IF
         ENDDO
       ENDDO
       DEALLOCATE(OCC)
+      IF(TSTRESS.AND.LTSCANDELOC) THEN
+        NR=MAP%NRL
+        CALL MPE$COMBINE('MONOMER','+',NR)
+        CALL CELL$GETR8A('T0',9,RBAS)
+        CALL GBASS(RBAS,GBAS,CELLVOL)
+        STRESS=STRESS-STRESSTAU*CELLVOL/REAL(NR,KIND=8)
+      END IF
       CALL MPE$COMBINE('MONOMER','+',EKIN)
       CALL MPE$COMBINE('MONOMER','+',STRESS)
                               CALL TIMING$CLOCKOFF('W:EKIN')
@@ -4384,6 +4418,11 @@ CALL TIMING$CLOCKOFF('W:EXPECT')
       COMPLEX(8),ALLOCATABLE :: HPROJ(:,:,:)
       INTEGER(4)             :: ISPIN,IKPT,IB
       LOGICAL(4)             :: TON
+      LOGICAL(4)             :: TDED     ! DE/DSBAR FOR THE FORCES
+      INTEGER(4)             :: NBX
+      REAL(8)   ,ALLOCATABLE :: OCC(:,:,:)
+      COMPLEX(8),ALLOCATABLE :: HF(:,:,:)  ! F*HTBC (NDIM,NBH,NORB)
+      COMPLEX(8),ALLOCATABLE :: WK(:,:)    ! SUM CONJG(F*HTBC)<P|PSI>^T
 !     **************************************************************************
       CALL LMTO$GETL4('ON',TON)
       IF(.NOT.TON) RETURN
@@ -4404,6 +4443,38 @@ CALL TIMING$CLOCKOFF('W:EXPECT')
 !     ==========================================================================
 !!!! PARALLELIZE LOOP WITH RESPECT TO STATES.
       CALL LMTO$GETI4('NLOCORB',NORB)
+!
+!     ==========================================================================
+!     ==  DE/DSBAR THROUGH THE FIT MATRIX OF LMTO$PROJTONTBO_NEW, FOR THE     ==
+!     ==  FORCES AND THE STRESS (LMTO$FORCE). NEEDS HTBC IN THE NTBO BASIS.   ==
+!     ==========================================================================
+      CALL LMTO$GETL4('DEDSBAR',TDED)
+      IF(TDED) THEN
+        CALL LMTO$DEDMATINIT()
+        CALL DYNOCC$GETI4('NB',NBX)
+        ALLOCATE(OCC(NBX,NKPTL,NSPIN))
+        CALL WAVES_DYNOCCGETR8A('OCC',NBX*NKPTL*NSPIN,OCC)
+        ALLOCATE(WK(NORB,NPRO))
+        DO IKPT=1,NKPTL
+          WK(:,:)=(0.D0,0.D0)
+          DO ISPIN=1,NSPIN
+            CALL WAVES_SELECTWV(IKPT,ISPIN)
+            CALL PLANEWAVE$SELECT(GSET%ID)
+            NBH=THIS%NBH
+            ALLOCATE(HF(NDIM,NBH,NORB))
+            HF(:,:,:)=(0.D0,0.D0)
+            CALL WAVES_FORCE_ADDHTBC(NDIM,NBH,THIS%NB,NORB,OCC(:,IKPT,ISPIN) &
+     &                              ,THIS%HTBC_NEW,HF)
+            CALL ZGEMM('C','N',NORB,NPRO,NDIM*NBH,(1.D0,0.D0),HF,NDIM*NBH &
+     &                ,THIS%PROJ,NDIM*NBH,(1.D0,0.D0),WK,NORB)
+            DEALLOCATE(HF)
+          ENDDO
+          CALL LMTO$DEDMATK(XK(:,IKPT),NORB,NPRO,WK)
+        ENDDO
+        DEALLOCATE(WK)
+        DEALLOCATE(OCC)
+        CALL LMTO$DEDMATDONE()
+      END IF
       DO IKPT=1,NKPTL
         DO ISPIN=1,NSPIN
           CALL WAVES_SELECTWV(IKPT,ISPIN)
@@ -8750,3 +8821,251 @@ CALL TIMING$CLOCKOFF('W:HPSI.ADDPRO')
        ENDDO
        RETURN
        END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE WAVES$ATOMICSTART()
+!     **************************************************************************
+!     **  COLD START FROM ATOMIC ORBITALS (!PSIDYN STARTWAVE='ATOMIC').       **
+!     **                                                                      **
+!     **  THE OCCUPIED VALENCE STATES OF THE ISOLATED ATOMS (SETUP ATOM, IN   **
+!     **  THE ORDER OF THEIR ENERGIES) ARE REPRESENTED BY THE PSEUDO PARTIAL  **
+!     **  WAVE OF THE SAME ANGULAR MOMENTUM, CUT OFF BEYOND RBOX. THEIR BLOCH **
+!     **  SUMS REPLACE THE FIRST RANDOM BANDS, WITH 5% OF THE RANDOM VECTOR   **
+!     **  KEPT TO BREAK DEGENERACIES. THE FIRST HAMILTONIAN THEN BELONGS TO A **
+!     **  DENSITY CLOSE TO THE SUPERPOSITION OF ATOMIC DENSITIES INSTEAD OF   **
+!     **  THE NEARLY UNIFORM DENSITY OF RANDOM ORBITALS. BANDS BEYOND THE     **
+!     **  NUMBER OF ATOMIC ORBITALS STAY RANDOM. THE ORTHONORMALIZATION OF    **
+!     **  THE FIRST ITERATION IS UNCHANGED.                   (2026-12-19)    **
+!     **************************************************************************
+      USE WAVES_MODULE
+      USE MPE_MODULE
+      IMPLICIT NONE
+      COMPLEX(8),PARAMETER   :: CI=(0.D0,1.D0)
+      REAL(8)   ,PARAMETER   :: XNOISE=0.05D0
+      INTEGER(4)             :: NAT,NAO,NORB,IAT,ISP,NBAT,NCAT,IB,L,K,LN,KTH,M,I,J
+      INTEGER(4)             :: IKPT,ISPIN,NGL,LMX,IG,IORB,IBH,NB,NBH
+      INTEGER(4),ALLOCATABLE :: LOFI(:),AOIAT(:),AOLN(:),AOLM(:),IORD(:)
+      REAL(8)   ,ALLOCATABLE :: FOFI(:),EOFI(:),AOE(:)
+      REAL(8)   ,ALLOCATABLE :: R(:,:),G2(:),GVEC(:,:),YLM(:),YLMG(:,:),F(:,:)
+      COMPLEX(8),ALLOCATABLE :: ORB(:,:),EIGR(:),RND(:,:),ORBALL(:,:)
+      REAL(8)   ,ALLOCATABLE :: UMIX(:,:)     ! (NAO,NAO) MIXING OF DEGENERATE GROUPS
+      INTEGER(4)             :: IG1,IG2,N1,ISEED
+      REAL(8)                :: XRAN
+      REAL(8)                :: RBAS(3,3),GBAS(3,3),CELLVOL,SVAR
+      LOGICAL(4)             :: TPACK
+      INTEGER(4)             :: NTASKS,THISTASK,NFILO
+!     **************************************************************************
+      IF(STARTWAVE.NE.'ATOMIC') RETURN
+      IF(NDIM.NE.1) RETURN     ! SPINORS: KEEP THE RANDOM START
+                              CALL TRACE$PUSH('WAVES$ATOMICSTART')
+      NAT=MAP%NAT
+      ALLOCATE(R(3,NAT))
+      CALL ATOMLIST$GETR8A('R(0)',0,3*NAT,R)
+      CALL CELL$GETR8A('T0',9,RBAS)
+      CALL GBASS(RBAS,GBAS,CELLVOL)
+!
+!     ==========================================================================
+!     ==  LIST OF ATOMIC ORBITALS (ATOM, PARTIAL WAVE, LM, ENERGY)            ==
+!     ==========================================================================
+      NAO=0
+      DO IAT=1,NAT
+        ISP=MAP%ISP(IAT)
+        CALL SETUP$ISELECT(ISP)
+        CALL SETUP$GETI4('NB',NBAT)
+        CALL SETUP$GETI4('NC',NCAT)
+        ALLOCATE(LOFI(NBAT),FOFI(NBAT))
+        CALL SETUP$GETI4A('LB',NBAT,LOFI)
+        CALL SETUP$GETR8A('FOFI',NBAT,FOFI)
+        DO IB=NCAT+1,NBAT
+          IF(FOFI(IB).LE.1.D-6) CYCLE
+          L=LOFI(IB)
+          IF(COUNT(MAP%LOX(1:MAP%LNX(ISP),ISP).EQ.L).GT.0) NAO=NAO+2*L+1
+        ENDDO
+        DEALLOCATE(LOFI,FOFI)
+        CALL SETUP$UNSELECT()
+      ENDDO
+      IF(NAO.EQ.0) THEN
+        CALL TRACE$POP()
+        RETURN
+      END IF
+      ALLOCATE(AOIAT(NAO),AOLN(NAO),AOLM(NAO),AOE(NAO),IORD(NAO))
+      I=0
+      DO IAT=1,NAT
+        ISP=MAP%ISP(IAT)
+        CALL SETUP$ISELECT(ISP)
+        CALL SETUP$GETI4('NB',NBAT)
+        CALL SETUP$GETI4('NC',NCAT)
+        ALLOCATE(LOFI(NBAT),FOFI(NBAT),EOFI(NBAT))
+        CALL SETUP$GETI4A('LB',NBAT,LOFI)
+        CALL SETUP$GETR8A('FOFI',NBAT,FOFI)
+        CALL SETUP$GETR8A('EOFI',NBAT,EOFI)
+        DO IB=NCAT+1,NBAT
+          IF(FOFI(IB).LE.1.D-6) CYCLE
+          L=LOFI(IB)
+!         == THE K-TH VALENCE STATE OF THIS L USES THE K-TH PARTIAL WAVE ====
+          KTH=COUNT(LOFI(NCAT+1:IB).EQ.L.AND.FOFI(NCAT+1:IB).GT.1.D-6)
+          LN=0
+          K=0
+          DO J=1,MAP%LNX(ISP)
+            IF(MAP%LOX(J,ISP).NE.L) CYCLE
+            K=K+1
+            LN=J
+            IF(K.EQ.KTH) EXIT
+          ENDDO
+          IF(LN.EQ.0) CYCLE
+          DO M=1,2*L+1
+            I=I+1
+            AOIAT(I)=IAT
+            AOLN(I)=LN
+            AOLM(I)=L**2+M
+            AOE(I)=EOFI(IB)
+          ENDDO
+        ENDDO
+        DEALLOCATE(LOFI,FOFI,EOFI)
+        CALL SETUP$UNSELECT()
+      ENDDO
+      NAO=I
+!     == ORDER BY ATOMIC ENERGY (STABLE INSERTION SORT) =========================
+      DO I=1,NAO
+        IORD(I)=I
+      ENDDO
+      DO I=2,NAO
+        K=IORD(I)
+        J=I-1
+        DO WHILE(J.GE.1)
+          IF(AOE(IORD(J)).LE.AOE(K)) EXIT
+          IORD(J+1)=IORD(J)
+          J=J-1
+        ENDDO
+        IORD(J+1)=K
+      ENDDO
+!
+!     ==========================================================================
+!     ==  MIX EACH GROUP OF DEGENERATE ATOMIC ORBITALS (SAME STATE ON ALL     ==
+!     ==  ATOMS OF A SPECIES) BY A FIXED RANDOM ORTHOGONAL MATRIX. A GROUP    ==
+!     ==  THAT IS ONLY PARTLY OCCUPIED (SI 3P: 2 ELECTRONS IN 3 ORBITALS) IS  ==
+!     ==  THEN SPREAD OVER ALL ATOMS INSTEAD OF FILLING THE FIRST ATOMS, WHICH==
+!     ==  WOULD CHARGE THEM AND GIVE A FIRST HAMILTONIAN FAR FROM THE MINIMUM.==
+!     ==  THE SAME MATRIX IS USED FOR ALL K-POINTS, SPINS AND TASKS.          ==
+!     ==========================================================================
+      ALLOCATE(UMIX(NAO,NAO))
+      UMIX(:,:)=0.D0
+      ISEED=12345
+      IG1=1
+      DO WHILE(IG1.LE.NAO)
+        IG2=IG1
+        DO WHILE(IG2+1.LE.NAO)
+          IF(ABS(AOE(IORD(IG2+1))-AOE(IORD(IG1))).GT.1.D-6) EXIT
+          IF(MAP%ISP(AOIAT(IORD(IG2+1))).NE.MAP%ISP(AOIAT(IORD(IG1)))) EXIT
+          IG2=IG2+1
+        ENDDO
+        N1=IG2-IG1+1
+!       == RANDOM MATRIX (PORTABLE LINEAR CONGRUENTIAL GENERATOR), THEN ====
+!       == MODIFIED GRAM-SCHMIDT -> ORTHOGONAL                            ====
+        DO J=IG1,IG2
+          DO I=IG1,IG2
+            ISEED=MOD(16807*ISEED,2147483647)
+            IF(ISEED.LT.0) ISEED=ISEED+2147483647
+            XRAN=REAL(ISEED,KIND=8)/2147483647.D0
+            UMIX(I,J)=XRAN-0.5D0
+          ENDDO
+          DO K=IG1,J-1
+            SVAR=DOT_PRODUCT(UMIX(IG1:IG2,K),UMIX(IG1:IG2,J))
+            UMIX(IG1:IG2,J)=UMIX(IG1:IG2,J)-SVAR*UMIX(IG1:IG2,K)
+          ENDDO
+          SVAR=SQRT(DOT_PRODUCT(UMIX(IG1:IG2,J),UMIX(IG1:IG2,J)))
+          UMIX(IG1:IG2,J)=UMIX(IG1:IG2,J)/SVAR
+        ENDDO
+        IG1=IG2+1
+      ENDDO
+!
+!     ==========================================================================
+!     ==  BLOCH SUMS FOR EACH K-POINT AND SPIN                               ==
+!     ==========================================================================
+      LMX=MAP%LMX
+      DO IKPT=1,NKPTL
+        DO ISPIN=1,NSPIN
+          CALL WAVES_SELECTWV(IKPT,ISPIN)
+          CALL PLANEWAVE$SELECT(GSET%ID)
+          NGL=GSET%NGL
+          NB=THIS%NB
+          NBH=THIS%NBH
+          TPACK=(NBH.NE.NB)
+          NORB=MIN(NAO,NB)
+          ALLOCATE(G2(NGL),GVEC(3,NGL),YLM(LMX),YLMG(NGL,LMX),EIGR(NGL))
+          CALL PLANEWAVE$GETR8A('G2',NGL,G2)
+          CALL PLANEWAVE$GETR8A('GVEC',3*NGL,GVEC)
+          DO IG=1,NGL
+            CALL GETYLM(LMX,GVEC(1,IG),YLM)
+            YLMG(IG,:)=YLM(:)
+          ENDDO
+!         == RADIAL PARTS F(|K+G|) OF ALL PARTIAL WAVES OF ALL ATOM TYPES ====
+          ALLOCATE(F(NGL,SUM(MAP%LNX(1:MAP%NSP))))
+          J=0
+          DO ISP=1,MAP%NSP
+            CALL SETUP$ISELECT(ISP)
+            DO LN=1,MAP%LNX(ISP)
+              J=J+1
+              CALL SETUP$GETFOFG('PSPHI',.FALSE.,LN,NGL,G2,CELLVOL,F(:,J))
+            ENDDO
+            CALL SETUP$UNSELECT()
+          ENDDO
+          ALLOCATE(ORBALL(NGL,NAO))
+          DO IORB=1,NAO
+            I=IORD(IORB)
+            IAT=AOIAT(I)
+            ISP=MAP%ISP(IAT)
+            LN=AOLN(I)
+            L=MAP%LOX(LN,ISP)
+            J=SUM(MAP%LNX(1:ISP-1))+LN
+            CALL PLANEWAVE$STRUCTUREFACTOR(R(:,IAT),NGL,EIGR)
+            DO IG=1,NGL
+              ORBALL(IG,IORB)=(-CI)**L*YLMG(IG,AOLM(I))*F(IG,J)*EIGR(IG)
+            ENDDO
+          ENDDO
+!         == MIX THE DEGENERATE GROUPS, KEEP THE LOWEST NORB COMBINATIONS ===
+          ALLOCATE(ORB(NGL,NORB))
+          ORB=MATMUL(ORBALL,UMIX(:,1:NORB))
+          DEALLOCATE(ORBALL)
+!         == NORMALIZE (PLANE-WAVE NORM, SUMMED OVER THE K-GROUP) ============
+          DO IORB=1,NORB
+            SVAR=SUM(ABS(ORB(:,IORB))**2)
+            CALL MPE$COMBINE('K','+',SVAR)
+            IF(SVAR.GT.0.D0) ORB(:,IORB)=ORB(:,IORB)/SQRT(SVAR)
+          ENDDO
+!         == RANDOM VECTORS OF THE SAME NORM =================================
+          ALLOCATE(RND(NGL,NBH))
+          RND(:,:)=THIS%PSI0(:,1,:)
+          DO IBH=1,NBH
+            SVAR=SUM(ABS(RND(:,IBH))**2)
+            CALL MPE$COMBINE('K','+',SVAR)
+            IF(SVAR.GT.0.D0) RND(:,IBH)=RND(:,IBH)/SQRT(SVAR)
+          ENDDO
+!         == FILL THE BANDS ==================================================
+          IF(TPACK) THEN
+!           == SUPER WAVE FUNCTIONS: TWO REAL BANDS PER SLOT, PSI1+I*PSI2 ====
+            DO IBH=1,NBH
+              I=2*IBH-1
+              IF(I.GT.NORB) EXIT
+              THIS%PSI0(:,1,IBH)=ORB(:,I)+XNOISE*RND(:,IBH)
+              IF(I+1.LE.NORB) THIS%PSI0(:,1,IBH)=THIS%PSI0(:,1,IBH)+CI*ORB(:,I+1)
+            ENDDO
+          ELSE
+            DO IB=1,NORB
+              THIS%PSI0(:,1,IB)=ORB(:,IB)+XNOISE*RND(:,IB)
+            ENDDO
+          END IF
+          THIS%PSIM(:,:,:)=THIS%PSI0(:,:,:)
+          DEALLOCATE(G2,GVEC,YLM,YLMG,EIGR,F,ORB,RND)
+        ENDDO
+      ENDDO
+      CALL MPE$QUERY('MONOMER',NTASKS,THISTASK)
+      IF(THISTASK.EQ.1) THEN
+        CALL FILEHANDLER$UNIT('PROT',NFILO)
+        WRITE(NFILO,FMT='("ATOMIC-ORBITAL START: ",I6," ATOMIC ORBITALS FOR ",I6' &
+     &        //'," BANDS")')NAO,THIS%NB
+      END IF
+      DEALLOCATE(AOIAT,AOLN,AOLM,AOE,IORD,R,UMIX)
+                              CALL TRACE$POP()
+      RETURN
+      END

@@ -450,6 +450,13 @@ def validate_and_lower(cfg: Dict[str, Any], yaml_dir: Path) -> LoweredInput:
         rmmdelay = _positive_int(rmmdelay,
                                   "scf.diagonalizer.warm_start.iterations")
 
+    startwave = _get(cfg, "scf.initial_orbitals", required=False)
+    if startwave is not None:
+        if str(startwave).lower() not in ("random", "atomic"):
+            _fail("scf.initial_orbitals",
+                  f"expected 'random' or 'atomic', got {startwave!r}")
+        startwave = str(startwave).upper()
+
     mixer_method_raw = _get(cfg, "scf.mixing.method", required=False,
                              default="variational")
     mixer_method_key = str(mixer_method_raw).lower()
@@ -474,7 +481,7 @@ def validate_and_lower(cfg: Dict[str, Any], yaml_dir: Path) -> LoweredInput:
         hybrid_weight=hybrid_weight,
         optimizer=optimizer, mixer=mixer, mixg0sq=mixg0sq,
         mixtol=mixtol, ediff_ha=ediff_ha, nrmmx=nrmmx, rmmdelay=rmmdelay,
-        ions_mode=ions_mode, raw=cfg.get("raw"),
+        ions_mode=ions_mode, raw=cfg.get("raw"), startwave=startwave,
     )
     return LoweredInput(cntl_text=cntl_text, structure_path=structure_path,
                          kdiv=mesh, kshift=shift)
@@ -488,7 +495,8 @@ def _build_cntl(*, nstep: int, epwpsi_ry: float, dft_type: str,
                  mixg0sq: Optional[float], mixtol: Optional[float],
                  ediff_ha: Optional[float], nrmmx: Optional[int],
                  rmmdelay: Optional[int], ions_mode: str,
-                 raw: Optional[Dict[str, Any]]) -> str:
+                 raw: Optional[Dict[str, Any]],
+                 startwave: Optional[str] = None) -> str:
     nwrite = max(1, min(50, nstep))
 
     control: "OrderedDict[str, Block]" = OrderedDict()
@@ -526,6 +534,8 @@ def _build_cntl(*, nstep: int, epwpsi_ry: float, dft_type: str,
         psidyn.keys["NRMMX"] = nrmmx
     if rmmdelay is not None:
         psidyn.keys["RMMDELAY"] = rmmdelay
+    if startwave is not None:
+        psidyn.keys["STARTWAVE"] = startwave
 
     if ions_mode == "relax":
         rdyn = control["RDYN"] = Block("RDYN")

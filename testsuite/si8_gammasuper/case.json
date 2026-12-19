@@ -1,102 +1,122 @@
 {
- "description": "Gamma-point half-sphere wave-function storage (GAMMASUPER=T): Si 8-atom cubic cell, Gamma only, PBE, SI5 displaced 0.05 AA along x. Every optimizer with GAMMASUPER=T must reproduce the energy, forces and stress of the standard storage, and the force must match a finite difference of the energy",
- "inputs": [
-  "si8.cntl",
-  "si8.strc"
- ],
- "timeout": 3600,
- "defaults": {
-  "@NSTEP@": "100",
-  "@GS@": "T",
-  "@X5@": "1.407500",
-  "@PSIDYN@": "OPTIMIZER='DAV' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12"
- },
- "runs": {
-  "std_dav": {
-   "subs": {
-    "@GS@": "F"
-   }
+  "description": "Gamma-point half-sphere wave-function storage (GAMMASUPER=T): Si 8-atom cubic cell, Gamma only, PBE, SI5 displaced 0.05 AA along x. Every optimizer with GAMMASUPER=T must reproduce the energy, forces and stress of the standard storage, and the force must match a finite difference of the energy. std_atomic/gs_atomic: cold start from atomic orbitals (!PSIDYN STARTWAVE='ATOMIC') with packed and half-sphere storage, same energy as the random start",
+  "inputs": [
+    "si8.cntl",
+    "si8.strc"
+  ],
+  "timeout": 3600,
+  "defaults": {
+    "@NSTEP@": "100",
+    "@GS@": "T",
+    "@X5@": "1.407500",
+    "@PSIDYN@": "OPTIMIZER='DAV' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12"
   },
-  "gs_dav": {
-   "subs": {}
+  "runs": {
+    "std_dav": {
+      "subs": {
+        "@GS@": "F"
+      }
+    },
+    "gs_dav": {
+      "subs": {}
+    },
+    "gs_rmm": {
+      "subs": {
+        "@PSIDYN@": "OPTIMIZER='RMM' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12"
+      }
+    },
+    "gs_cg": {
+      "subs": {
+        "@PSIDYN@": "OPTIMIZER='CG' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12"
+      }
+    },
+    "gs_md": {
+      "subs": {
+        "@NSTEP@": "3000",
+        "@PSIDYN@": "STOP=T FRIC=0.02 SAFEORTHO=T\n    !AUTO FRIC(-)=0.3 FACT(-)=0.97 FRIC(+)=0.3 FACT(+)=1. MINFRIC=0.02 !END"
+      }
+    },
+    "gs_xp": {
+      "subs": {
+        "@X5@": "1.417500"
+      }
+    },
+    "gs_xm": {
+      "subs": {
+        "@X5@": "1.397500"
+      }
+    },
+    "gs_atomic": {
+      "subs": {
+        "@PSIDYN@": "OPTIMIZER='DAV' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12 STARTWAVE='ATOMIC'"
+      }
+    },
+    "std_atomic": {
+      "subs": {
+        "@GS@": "F",
+        "@PSIDYN@": "OPTIMIZER='DAV' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12 STARTWAVE='ATOMIC'"
+      }
+    }
   },
-  "gs_rmm": {
-   "subs": {
-    "@PSIDYN@": "OPTIMIZER='RMM' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12"
-   }
-  },
-  "gs_cg": {
-   "subs": {
-    "@PSIDYN@": "OPTIMIZER='CG' MIXER='VARIATIONAL' SAFEORTHO=T STOP=T EDIFF=1.E-10 MIXTOL=1.E-12"
-   }
-  },
-  "gs_md": {
-   "subs": {
-    "@NSTEP@": "3000",
-    "@PSIDYN@": "STOP=T FRIC=0.02 SAFEORTHO=T\n    !AUTO FRIC(-)=0.3 FACT(-)=0.97 FRIC(+)=0.3 FACT(+)=1. MINFRIC=0.02 !END"
-   }
-  },
-  "gs_xp": {
-   "subs": {
-    "@X5@": "1.417500"
-   }
-  },
-  "gs_xm": {
-   "subs": {
-    "@X5@": "1.397500"
-   }
-  }
- },
- "agree": [
-  {
-   "runs": [
-    "std_dav",
-    "gs_dav",
-    "gs_rmm",
-    "gs_cg"
-   ],
-   "quantity": "energy",
-   "tol": 2e-07
-  },
-  {
-   "runs": [
-    "gs_dav",
-    "gs_md"
-   ],
-   "quantity": "energy",
-   "tol": 5e-06
-  },
-  {
-   "runs": [
-    "std_dav",
-    "gs_dav",
-    "gs_rmm",
-    "gs_cg"
-   ],
-   "quantity": "force:SI5:x",
-   "tol": 2e-06
-  },
-  {
-   "runs": [
-    "std_dav",
-    "gs_dav",
-    "gs_rmm",
-    "gs_cg"
-   ],
-   "quantity": "dedeps_trace",
-   "tol": 1e-05
-  }
- ],
- "fd": [
-  {
-   "quantity": "force:SI5:x",
-   "run": "gs_dav",
-   "plus": "gs_xp",
-   "minus": "gs_xm",
-   "step": 0.018897261246257704,
-   "factor": -1.0,
-   "tol": 2e-05
-  }
- ],
- "checks": []
+  "agree": [
+    {
+      "runs": [
+        "std_dav",
+        "gs_dav",
+        "gs_rmm",
+        "gs_cg"
+      ],
+      "quantity": "energy",
+      "tol": 2e-07
+    },
+    {
+      "runs": [
+        "gs_dav",
+        "gs_md"
+      ],
+      "quantity": "energy",
+      "tol": 5e-06
+    },
+    {
+      "runs": [
+        "std_dav",
+        "gs_dav",
+        "gs_rmm",
+        "gs_cg"
+      ],
+      "quantity": "force:SI5:x",
+      "tol": 2e-06
+    },
+    {
+      "runs": [
+        "std_dav",
+        "gs_dav",
+        "gs_rmm",
+        "gs_cg"
+      ],
+      "quantity": "dedeps_trace",
+      "tol": 1e-05
+    },
+    {
+      "runs": [
+        "std_dav",
+        "std_atomic",
+        "gs_atomic"
+      ],
+      "quantity": "energy",
+      "tol": 2e-07
+    }
+  ],
+  "fd": [
+    {
+      "quantity": "force:SI5:x",
+      "run": "gs_dav",
+      "plus": "gs_xp",
+      "minus": "gs_xm",
+      "step": 0.018897261246257704,
+      "factor": -1.0,
+      "tol": 2e-05
+    }
+  ],
+  "checks": []
 }

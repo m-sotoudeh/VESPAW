@@ -1,5 +1,5 @@
 {
-  "description": "L-BFGS geometry optimization (!RDYN OPTIMIZER='LBFGS', joint with !CELL MOVE=T) on Si diamond (PBE, 4x4x4 k, 25 Ry), DAV+VARIATIONAL electrons. lbfgs_atoms: SI2 displaced by 0.05 AA along x relaxes back to the ideal structure (energy must agree with a static run of the ideal structure shifted rigidly to where L-BFGS leaves it: the shift costs 0.9 ueV of egg-box energy at 25 Ry). lbfgs_cell: same displacement in a lattice stretched by 2%, atoms and cell together (P=0). lbfgs_stress: ideal Si under P[GPA]=1 plus a uniaxial STRESS[GPA]=1 along x; the printed stress must equal P*1+STRESS=diag(2,1,1) GPa",
+  "description": "L-BFGS geometry optimization (!RDYN OPTIMIZER='LBFGS', joint with !CELL MOVE=T) on Si diamond (PBE, 4x4x4 k, 25 Ry), DAV+VARIATIONAL electrons. lbfgs_atoms: SI2 displaced by 0.05 AA along x relaxes back to the ideal structure (energy must agree with a static run of the ideal structure shifted rigidly to where L-BFGS leaves it: the shift costs 0.9 ueV of egg-box energy at 25 Ry). lbfgs_cell: same displacement in a lattice stretched by 2%, atoms and cell together (P=0). lbfgs_stress: ideal Si under P[GPA]=1 plus a uniaxial STRESS[GPA]=1 along x; the printed stress must equal P*1+STRESS=diag(2,1,1) GPa. lbfgs_freeze: as lbfgs_atoms with SI1 frozen (!CONSTRAINTS !FREEZE): SI2 relaxes to the ideal site relative to the fixed SI1, energy as a static run of the ideal structure (ideal0); a moving SI1 would show up as 0.9 ueV of egg-box energy",
   "inputs": [
     "si.cntl",
     "si.strc"
@@ -11,7 +11,8 @@
     "@X2@": "1.4075000000",
     "@RDYN@": "!RDYN OPTIMIZER='LBFGS' FMAX[EV/AA]=0.001 !END",
     "@CELL@": "",
-    "@X1@": "0.0000000000"
+    "@X1@": "0.0000000000",
+    "@CONSTR@": ""
   },
   "runs": {
     "ideal": {
@@ -34,6 +35,17 @@
       "subs": {
         "@X2@": "1.3575000000",
         "@CELL@": "!CELL MOVE=T SMAX[GPA]=0.01 P[GPA]=1.0\n        STRESS[GPA]=1.0 0.0 0.0  0.0 0.0 0.0  0.0 0.0 0.0 !END"
+      }
+    },
+    "ideal0": {
+      "subs": {
+        "@X2@": "1.3575000000",
+        "@RDYN@": ""
+      }
+    },
+    "lbfgs_freeze": {
+      "subs": {
+        "@CONSTR@": "!CONSTRAINTS !FREEZE ATOM='SI1' !END !END"
       }
     }
   },
@@ -86,6 +98,14 @@
       "runs": [
         "ideal",
         "lbfgs_atoms"
+      ],
+      "quantity": "energy",
+      "tol": 1e-08
+    },
+    {
+      "runs": [
+        "ideal0",
+        "lbfgs_freeze"
       ],
       "quantity": "energy",
       "tol": 1e-08

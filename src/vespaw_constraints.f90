@@ -753,6 +753,49 @@ END MODULE CONSTRAINTS_MODULE
       END
 !
 !     ..................................................................
+      SUBROUTINE CONSTRAINTS$FROZENATOMS(NAT_,TFROZEN,TOTHER)
+!     ******************************************************************
+!     **  ATOMS FIXED BY FIXATOM AND FIXGROUP CONSTRAINTS (!FREEZE).  **
+!     **  TOTHER IS .TRUE. IF THERE ARE CONSTRAINTS OF OTHER TYPES.   **
+!     **  USED BY THE L-BFGS OPTIMIZER, WHICH KEEPS FROZEN ATOMS AT   **
+!     **  THEIR POSITIONS AND SUPPORTS NO OTHER CONSTRAINTS.          **
+!     ******************************************************************
+      USE CONSTRAINTS_MODULE
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN) :: NAT_
+      LOGICAL(4),INTENT(OUT):: TFROZEN(NAT_)
+      LOGICAL(4),INTENT(OUT):: TOTHER
+      INTEGER(4)            :: NUM,I,IAT
+      CHARACTER(32)         :: TYPE
+      CHARACTER(32)         :: STRING
+      LOGICAL(4)            :: TMEMBER(NAT_)
+!     ******************************************************************
+      TFROZEN(:)=.FALSE.
+      TOTHER=.FALSE.
+      IF(.NOT.TON) RETURN
+      CALL LINKEDLIST$SELECT(LL_CNSTR,'~')
+      CALL LINKEDLIST$NLISTS(LL_CNSTR,'CONSTRAINT',NUM)
+      DO I=1,NUM
+        CALL LINKEDLIST$SELECT(LL_CNSTR,'~')
+        CALL LINKEDLIST$SELECT(LL_CNSTR,'CONSTRAINT',I)
+        CALL LINKEDLIST$GET(LL_CNSTR,'TYPE',1,TYPE)
+        IF(TYPE.EQ.'FIXATOM') THEN
+          CALL LINKEDLIST$GET(LL_CNSTR,'ATOM',1,STRING)
+          CALL ATOMLIST$INDEX(STRING,IAT)
+          TFROZEN(IAT)=.TRUE.
+        ELSE IF(TYPE.EQ.'FIXGROUP') THEN
+          CALL LINKEDLIST$GET(LL_CNSTR,'GROUP',1,STRING)
+          CALL GROUPLIST$MEMBERS(STRING,NAT_,TMEMBER)
+          TFROZEN=TFROZEN.OR.TMEMBER
+        ELSE
+          TOTHER=.TRUE.
+        END IF
+      ENDDO
+      CALL LINKEDLIST$SELECT(LL_CNSTR,'~')
+      RETURN
+      END
+!
+!     ..................................................................
       SUBROUTINE CONSTRAINTS$SWITCH
 !     ******************************************************************
 !     **  STEP FORWARD                                                **

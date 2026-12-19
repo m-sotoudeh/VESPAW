@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- Fixed: forces and stress of the onsite hybrids (PBE0r, PBE-SL0r,
+  SCAN0r, r²SCAN0r) lacked the dependence of the local orbitals on the
+  atomic positions and the cell (the screened structure constants enter
+  the orbital fit and the tailed expansion). The term is now evaluated
+  analytically. For MgO the PBE0r force was 1.7 % and the stress 2.2 %
+  off. Both now agree with finite differences of the energy within
+  0.1 % (new regression case `mgo_pbe0r_forces`). Geometries relaxed
+  with an onsite hybrid change slightly. Energies are unchanged.
+- L-BFGS relaxations (`!RDYN OPTIMIZER='LBFGS'`) accept frozen atoms
+  (`!CONSTRAINTS !FREEZE`), and the L-BFGS history is written to the
+  restart file, so that a continued relaxation keeps its curvature
+  information (regression case `si_relax`, run `lbfgs_freeze`).
+- Cold start from atomic orbitals: `!PSIDYN STARTWAVE='ATOMIC'` (YAML
+  `scf.initial_orbitals: atomic`) replaces the random start by Bloch
+  sums of the occupied valence orbitals of the free atoms. For Si₂₁₆ the
+  first energy is 56 H lower and the SCF needs 27 instead of 33
+  iterations. It is opt-in, and the random start stays the default.
+- The dipole correction was listed as not correcting the stress. The
+  stress does contain the dipole term (verified by finite differences).
+  The documentation is corrected.
+- Restart files with regular wave functions at time-reversal-invariant
+  k-points (written with `TSCANDELOC=T`) can be read by runs that use
+  super wave functions or `GAMMASUPER=T`, and the reverse. Before, the
+  run stopped with `RST-205`.
+- Fixed: the stress of the meta-GGAs SCAN and r²SCAN (`TSCANDELOC=T`)
+  lacked the whole exchange–correlation contribution, so pressures and
+  cell relaxations with these functionals were wrong. The grid terms and
+  the orbital term −∫v_τ Σ f ∂ᵢψ*∂ⱼψ are now included. The r²SCAN stress
+  equals a fixed-basis finite difference of the energy within 0.02 %
+  (new regression case `si_r2scan_stress`). Energies and forces are
+  unchanged.
 - ASE calculator and i-PI socket driver: `!RDYN OPTIMIZER='SOCKET'` and
   `vespaw.calculator.Vespaw`. One VESPAW run serves every geometry that
   ASE (BFGS, FIRE, NEB, MD, phonopy) or i-PI sends and continues the SCF

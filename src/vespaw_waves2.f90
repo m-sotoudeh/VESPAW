@@ -5357,6 +5357,15 @@ END MODULE TOTALSPIN_MODULE
       INTEGER(4)  ,ALLOCATABLE:: MAPGM(:)    ! MAPPING OF -G (GAMMASUPER)
       COMPLEX(8)  ,ALLOCATABLE:: PSIG2(:,:)  ! SECOND BAND OF A PAIR (GAMMASUPER)
       LOGICAL(4)              :: TGS         ! TARGET USES GAMMASUPER STORAGE
+!     == CONVERSIONS AT THE GAMMA POINT (2026-12-18). SUPER WAVE FUNCTIONS    ==
+!     == F=PSI1+I*PSI2 HOLD TWO REAL BANDS; REGULAR ONES ARE MADE REAL AS      ==
+!     == PHI=RE(EXP(-I*THETA)*PSI) WITH THE PHASE THETA OF LARGEST NORM.       ==
+      LOGICAL(4)              :: TUNP        ! UNPACK PAIRS FROM FILE (TGS OR REGULAR TARGET)
+      LOGICAL(4)              :: TPACK       ! REGULAR FILE -> SUPER TARGET
+      LOGICAL(4)              :: TREAL       ! REGULAR FILE -> GAMMASUPER TARGET
+      LOGICAL(4)              :: TSEND
+      COMPLEX(8)              :: CZ,EITH
+      INTEGER(4)              :: IBT
       INTEGER(4)              :: NBREC       ! #(BAND RECORDS) PER SPIN ON FILE
       INTEGER(4)              :: IB2
       COMPLEX(8)  ,ALLOCATABLE:: PSITMP(:,:,:,:)
@@ -5508,12 +5517,26 @@ END IF
         TGS=.FALSE.
         IF(TKGROUP) TGS=GSET%TSUPER
         CALL MPE$SENDRECEIVE('MONOMER',KMAP(IKPTG),1,TGS)
-        IF(TGS.AND..NOT.TSUPER_) THEN
-          CALL ERROR$MSG('GAMMASUPER: THE RESTART FILE DOES NOT HOLD')
-          CALL ERROR$MSG('GAMMA-POINT WAVE FUNCTIONS')
+        CALL MPE$SENDRECEIVE('MONOMER',KMAP(IKPTG),1,TSUPER)
+        IF(TKGROUP) THEN
+          CALL MPE$BROADCAST('K',1,TGS)
+        END IF
+        CALL MPE$BROADCAST('MONOMER',1,TGS)
+        CALL MPE$BROADCAST('MONOMER',1,TSUPER_)
+        TUNP=TSUPER_.AND.(TGS.OR..NOT.TSUPER)
+        TPACK=(.NOT.TSUPER_).AND.TSUPER.AND.(.NOT.TGS)
+        TREAL=(.NOT.TSUPER_).AND.TGS
+        CALL MPE$BROADCAST('MONOMER',1,TUNP)
+        CALL MPE$BROADCAST('MONOMER',1,TPACK)
+        CALL MPE$BROADCAST('MONOMER',1,TREAL)
+        IF(THISTASK.EQ.1.AND.(TPACK.OR.TREAL).AND.NDIM_.NE.1) THEN
+          CALL ERROR$MSG('REGULAR WAVE FUNCTIONS CAN BE CONVERTED INTO')
+          CALL ERROR$MSG('SUPER WAVE FUNCTIONS ONLY FOR SCALAR BANDS')
           CALL ERROR$STOP('WAVES_READPSI')
         END IF
-        IF(TGS) NBH_=NB_
+        IF(TUNP) NBH_=NB_
+        IF(TPACK) NBH_=(NB_+1)/2
+        IF(TREAL) NBH_=NB_
 !       
 !       ==============================================================
 !       ==  DEFINE G-VECTOR MAPPING OF THE ARRAYS                   ==
@@ -5533,7 +5556,7 @@ END IF
         IF(THISTASK.EQ.1) THEN
           ALLOCATE(MAPG(NGG))
           CALL WAVES_MAPG(NGG_,GBAS_,GVECG_,NGG,GVECG,MAPG)
-          IF(TGS) THEN
+          IF(TUNP.OR.TPACK.OR.TREAL) THEN
             ALLOCATE(MAPGM(NGG))
             CALL WAVES_MAPG(NGG_,GBAS_,GVECG_,NGG,-GVECG,MAPGM)
           END IF
@@ -5546,7 +5569,7 @@ END IF
 !       ==============================================================
         IF(THISTASK.EQ.1) ALLOCATE(PSIIN(NGG_,NDIM_))
         ALLOCATE(PSIG(NGG,NDIM_))
-        IF(TGS) ALLOCATE(PSIG2(NGG,NDIM_))
+        IF(TUNP.OR.TPACK) ALLOCATE(PSIG2(NGG,NDIM_))
         IF(TKGROUP) ALLOCATE(PSIL(NGL,NDIM_,NBH_,NSPIN_))
 !
         DO IWAVE=1,NWAVE  ! LOOP OVER PSI (AND PSIDOT )
@@ -5560,7 +5583,33 @@ END IF
                 READ(NFIL,ERR=9999,IOSTAT=IOS)PSIIN !<<<<<<<<<<<<<<<<<<<
 !
 !               == MAP G-VECTORS ONTO THEIR FINAL DESTINATION  ========
-                IF(TGS) THEN
+                IF(TPACK.OR.TREAL) THEN
+!                 == REAL BAND PHI(G)=(E*F(G)+CONJG(E*F(-G)))/2, E=EXP(-I*THETA)
+                  CZ=(0.D0,0.D0)
+                  DO IG=1,NGG
+                    IF(MAPG(IG).NE.0.AND.MAPGM(IG).NE.0) &
+     &                CZ=CZ+PSIIN(MAPG(IG),1)*PSIIN(MAPGM(IG),1)
+                  ENDDO
+                  EITH=(1.D0,0.D0)
+                  IF(ABS(CZ).GT.0.D0) EITH=EXP(-0.5D0*CI*ATAN2(AIMAG(CZ),REAL(CZ)))
+                  DO IG=1,NGG
+                    IF(MAPG(IG).NE.0.AND.MAPGM(IG).NE.0) THEN
+                      PSIG(IG,1)=0.5D0*(EITH*PSIIN(MAPG(IG),1) &
+     &                          +CONJG(EITH*PSIIN(MAPGM(IG),1)))
+                    ELSE
+                      PSIG(IG,1)=(0.D0,0.D0)
+                    END IF
+                  ENDDO
+!                 == SUPER TARGET: PAIR (PSIG2 HOLDS THE ODD BAND) ==========
+                  IF(TPACK) THEN
+                    IF(MOD(IB,2).EQ.1) THEN
+                      PSIG2(:,1)=PSIG(:,1)
+                    ELSE
+                      PSIG(:,1)=PSIG2(:,1)+CI*PSIG(:,1)
+                    END IF
+                    IF(MOD(IB,2).EQ.1.AND.IB.EQ.NBREC) PSIG(:,1)=PSIG2(:,1)
+                  END IF
+                ELSE IF(TUNP) THEN
 !                 == PSI1(G)=(F(G)+CONJG(F(-G)))/2, PSI2(G)=(F(G)-CONJG(F(-G)))/(2I)
                   DO IDIM=1,NDIM_
                     DO IG=1,NGG
@@ -5589,11 +5638,17 @@ END IF
               END IF
 !
 !             == SEND TO TKGROUP AND DISTRIBUTE
+              TSEND=.NOT.TPACK.OR.MOD(IB,2).EQ.0.OR.IB.EQ.NBREC
+              IF(.NOT.TSEND) CYCLE
               CALL MPE$SENDRECEIVE('MONOMER',1,KMAP(IKPTG),PSIG)
-              IF(TGS) CALL MPE$SENDRECEIVE('MONOMER',1,KMAP(IKPTG),PSIG2)
+              IF(TUNP) CALL MPE$SENDRECEIVE('MONOMER',1,KMAP(IKPTG),PSIG2)
 !
               IF(TKGROUP) THEN
-                IF(TGS) THEN
+                IF(TPACK) THEN
+                  IBT=(IB+1)/2
+                  CALL PLANEWAVE$DISTRIBUTEC8(1,NGG,PSIG(1,1),NGL &
+     &                                       ,PSIL(1,1,IBT,ISPIN))
+                ELSE IF(TUNP) THEN
                   IB2=2*IB
                   DO IDIM=1,NDIM_
                     CALL PLANEWAVE$DISTRIBUTEC8(1,NGG,PSIG(1,IDIM),NGL &
@@ -5621,7 +5676,8 @@ END IF
               CALL ERROR$STOP('WAVES_READPSI')
             END IF
 
-            IF(.NOT.((TSUPER.AND.TSUPER_).OR.(.NOT.TSUPER.AND..NOT.TSUPER_))) THEN
+            IF(.NOT.(TUNP.OR.TPACK.OR.TREAL).AND. &
+     &         .NOT.((TSUPER.AND.TSUPER_).OR.(.NOT.TSUPER.AND..NOT.TSUPER_))) THEN
               CALL ERROR$MSG('TRANSFORMATION BETWEEN REGULAR ..')
               CALL ERROR$MSG('... AND SUPER WAVE FUNCTIONS NOT IMPLEMENTED')
               CALL ERROR$L4VAL('TSUPER_ ON FILE',TSUPER_)
@@ -5676,8 +5732,8 @@ END IF
           END IF
         ENDDO  ! END LOOP OVER WAVES
         IF(THISTASK.EQ.1) DEALLOCATE(MAPG)
-        IF(THISTASK.EQ.1.AND.TGS) DEALLOCATE(MAPGM)
-        IF(TGS) DEALLOCATE(PSIG2)
+        IF(THISTASK.EQ.1.AND.(TUNP.OR.TPACK.OR.TREAL)) DEALLOCATE(MAPGM)
+        IF(TUNP.OR.TPACK) DEALLOCATE(PSIG2)
         IF(THISTASK.EQ.1) DEALLOCATE(PSIIN)
         DEALLOCATE(PSIG)
         IF(TKGROUP) DEALLOCATE(PSIL)

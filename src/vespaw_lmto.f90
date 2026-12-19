@@ -239,6 +239,18 @@ TYPE(PERIODICMAT_TYPE),ALLOCATABLE :: CHT(:)     !(NNS) CHI -> |F_AUG>CHT
 LOGICAL(4)                         :: TOLDPROJ=.FALSE.
 ! INCREASED BY LMTO_PCHI: KEY OF THE CACHED TRANSFORMATION IN LMTO$PROJTONTBO_NEW
 INTEGER(4)                         :: NPCHIGEN=0
+! FORCES AND STRESS FROM THE STRUCTURE DEPENDENCE OF THE NTBOS (2026-12-18):
+! DE/DSBAR_NEW AT FIXED WAVE FUNCTIONS, COLLECTED FROM THE FIT MATRIX OF
+! LMTO$PROJTONTBO_NEW (LMTO$DEDMATK) AND FROM THE TAILED EXPANSION CTE (DEDCTE,
+! LMTO_SIMPLEENERGYTEST2_NEW), AND TURNED INTO FORCES IN LMTO$FORCE
+TYPE DEDMAT_TYPE
+  REAL(8),ALLOCATABLE :: MAT(:,:)
+END TYPE DEDMAT_TYPE
+TYPE(DEDMAT_TYPE),ALLOCATABLE      :: DEDSBAR(:)   !(NNS) DE/DSBAR_NEW(NN)%MAT
+TYPE(DEDMAT_TYPE),ALLOCATABLE      :: DEDCTE(:)    !(NAT) DE/DCTE(IAT)%MAT
+LOGICAL(4)                         :: TDEDREQ=.FALSE. ! FORCES THIS ITERATION
+LOGICAL(4)                         :: TDEDMAT=.FALSE. ! FIT-MATRIX PART DONE
+LOGICAL(4)                         :: TDEDCTE=.FALSE. ! CTE PART DONE
 TYPE(PERIODICMAT2_TYPE),ALLOCATABLE:: DENMAT_NEW(:)  !(NND) DENSITY MATRIX
 ! DERIVATIVE OF THE ENERGY WITH RESPECT TO THE DENSITY MATRIX
 TYPE(PERIODICMAT2_TYPE),ALLOCATABLE:: HAMIL_NEW(:)   !(NND) DERIVATIVE OF ENERGY
@@ -265,6 +277,9 @@ END MODULE LMTO_MODULE
         TOFFSITE=VAL
       ELSE IF(ID.EQ.'THTBC') THEN
         THTBC=VAL
+      ELSE IF(ID.EQ.'DEDSBAR') THEN
+!       == .TRUE.: COLLECT DE/DSBAR IN WAVES$FROMNTBO FOR THE FORCES =========
+        TDEDREQ=VAL
 !
 !     ==========================================================================
 !     == IF ACTIVE THE HYBRID CONTRIBTIONS ON THIS ATOM ARE CONSIDERED        ==
@@ -365,6 +380,9 @@ END MODULE LMTO_MODULE
 !
       ELSE IF(ID.EQ.'THTBC') THEN
         VAL=THTBC
+!
+      ELSE IF(ID.EQ.'DEDSBAR') THEN
+        VAL=TDEDREQ.AND.TON.AND.(MODUS.EQ.'HYBRID')
 !
       ELSE IF(ID.EQ.'FOCKSETUP') THEN
         IF(ISPSELECTOR.LE.0) THEN
@@ -5071,11 +5089,14 @@ END IF
      &                       ,TOFFSITE,HYBRIDSETTING,HFWEIGHT &
      &                       ,TCTE &
      &                       ,IDCTYPE &
-     &                       ,PERIODICMAT2_TYPE
+     &                       ,PERIODICMAT2_TYPE &
+     &                       ,CTE,DEDCTE,TDEDCTE
       USE MPE_MODULE
       IMPLICIT NONE
       LOGICAL(4),PARAMETER  :: TPR=.FALSE.
       LOGICAL(4),PARAMETER  :: TPLOT=.TRUE.
+!     == DE/DDT OF ALL TERMS, WITH THEIR WEIGHTS, FOR DE/DCTE (FORCES) =========
+      REAL(8)   ,ALLOCATABLE:: HTEFF(:,:,:)
       INTEGER(4)            :: NTASKS,THISTASK
       INTEGER(4)            :: IACTIVE    ! COUNTS THE ATOMS WITH LOCAL ORBITALS
       INTEGER(4)            :: NATA,NDIMDA,LMNXXA
@@ -5233,6 +5254,13 @@ PRINT*,'============ ENERGYTEST2_NEW ============================='
       IACTIVE=0
       EXTOT=0.D0
       EHTOT=0.D0
+!     == DE/DCTE FOR THE FORCES (SEE LMTO$FORCE) ===============================
+      IF(.NOT.ALLOCATED(DEDCTE)) ALLOCATE(DEDCTE(NAT))
+      DO IAT=1,NAT
+        IF(ALLOCATED(DEDCTE(IAT)%MAT)) DEALLOCATE(DEDCTE(IAT)%MAT)
+        ALLOCATE(DEDCTE(IAT)%MAT(CTE(IAT)%LMNXT,CTE(IAT)%LMNXH))
+        DEDCTE(IAT)%MAT=0.D0
+      ENDDO
       DO IAT=1,NAT
         ISP=ISPECIES(IAT)
         TACTIVE=(POTPAR1(ISP)%NHEAD.GT.0)
@@ -5390,6 +5418,8 @@ CALL TIMING$CLOCKON('NTBO:UX')
         END IF
         HAMIL(INH)%MAT=HAMIL(INH)%MAT+H*HFSCALE
         EXTOT=EXTOT+EX*HFSCALE
+        ALLOCATE(HTEFF(LMNXT,LMNXT,NDIMD))
+        HTEFF=HFWEIGHT*HFSCALE*HT
 PRINT*,'TOTAL VALENCE CHARGE ON ATOM=..............',IAT,QSPIN(1)
 PRINT*,'TOTAL SPIN[HBAR/2] ON ATOM=................',IAT,QSPIN(2:NDIMD)
 PRINT*,'EXACT VALENCE EXCHANGE ENERGY FOR ATOM=....',IAT,EX
@@ -5550,6 +5580,7 @@ IF(.TRUE.) THEN
           ALLOCATE(HT_SWAP(LMNXT,LMNXT,NDIMD))
           ALLOCATE(H_SWAP(LMNX,LMNX,NDIMD))
           HT_SWAP=HT_SWAPDISCARD-HT_PBEREF
+          HTEFF=HTEFF+HT_SWAP
           H_SWAP=0.D0
           IF(TCTE) THEN
             CALL LMTO_EXPANDLOCALWITHCTE('BACK',IAT,NDIMD,LMNX,LMNXT,H_SWAP,HT_SWAP)
@@ -5597,6 +5628,17 @@ END IF
         END IF
         HAMIL(INH)%MAT=HAMIL(INH)%MAT-H*HFSCALE
         EXTOT=EXTOT-EX*HFSCALE  !HFWEIGT IS MULTIPLIED ON LATER
+!
+!       == DE/DCTE: E DEPENDS ON CTE THROUGH DT=CTE*D*CTE^T ====================
+        HTEFF=HTEFF-HFWEIGHT*HFSCALE*HT
+        IF(TCTE) THEN
+          DO IDIMD=1,NDIMD
+            DEDCTE(IAT)%MAT=DEDCTE(IAT)%MAT &
+     &          +MATMUL(HTEFF(:,:,IDIMD),MATMUL(CTE(IAT)%MAT,TRANSPOSE(D(:,:,IDIMD)))) &
+     &          +MATMUL(TRANSPOSE(HTEFF(:,:,IDIMD)),MATMUL(CTE(IAT)%MAT,D(:,:,IDIMD)))
+          ENDDO
+        END IF
+        DEALLOCATE(HTEFF)
 PRINT*,'DOUBLE COUNTING CORRECTION ENERGY FOR ATOM=',IAT,-EX
 PRINT*,'EXACT EXCHANGE ENERGY FOR ATOM........... =',IAT,EAT
 PRINT*,'EXCHANGE-XORRECTION FOR ATOM............. =',IAT,EAT-EX
@@ -5636,10 +5678,12 @@ PRINT*,'EXCHANGE-XORRECTION FOR ATOM............. =',IAT,EAT-EX
           CALL LMTO_INDEXLOCAL2(IAT,NND,HAMIL,INH)
           CALL MPE$COMBINE('MONOMER','+',HAMIL(INH)%MAT)
           CALL MPE$COMBINE('MONOMER','+',HAMIL_SWAP(INH)%MAT)
+          CALL MPE$COMBINE('MONOMER','+',DEDCTE(IAT)%MAT)
         ENDDO
         CALL LMTOAUGMENTATION$COMBINEDH(SIZE(DH0),DH0)
       END IF
       DEALLOCATE(DH0)
+      TDEDCTE=TCTE.AND..NOT.TOFFSITE
 !
 !     ==========================================================================
 !     == OFFSITE EXCHANGE CONTRIBUTION                                        ==
@@ -13339,5 +13383,652 @@ PRINT*,'IKPT ',IKPT0,' ISPIN=',ISPIN0,' IB=',IB,' IB0 ',IB0,' XK ',XK
         CALL ERROR$MSG('PLANNED STOP AFTER WRITING SBAR_NEW')
         CALL ERROR$STOP('LMTO_EXPANDSBAR')
       END IF
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+!     **************************************************************************
+!     **  FORCES AND STRESS FROM THE STRUCTURE DEPENDENCE OF THE NTBOS        **
+!     **                                                                      **
+!     **  THE ONSITE-HYBRID ENERGY DEPENDS ON THE ATOMIC POSITIONS AND THE    **
+!     **  CELL NOT ONLY THROUGH THE PROJECTIONS <P|PSI> (WAVES$FORCE WITH     **
+!     **  HTBC) BUT ALSO THROUGH THE SCREENED STRUCTURE CONSTANTS SBAR, WHICH **
+!     **  ENTER                                                               **
+!     **   (A) THE FIT MATRIX MAT(K)=A^(-1) O^DAGGER OF LMTO$PROJTONTBO_NEW,  **
+!     **       A=C^DAGGER G C, WITH C=CHTOFK AND O=OPCHIOFK LINEAR IN SBAR,   **
+!     **   (B) THE TAILED EXPANSION CTE OF LMTO_TAILEDEXPANSION, LINEAR IN    **
+!     **       SBAR AND IN THE BARE STRUCTURE CONSTANTS S(R_A-R_B).           **
+!     **  SBAR ITSELF IS SBAR=E^T (1-S0 QBAR)^(-1) S0 FOR EACH CLUSTER, WITH  **
+!     **  THE BARE STRUCTURE CONSTANTS S0 OF THE CLUSTER.                     **
+!     **  DE/DSBAR IS COLLECTED AT FIXED WAVE FUNCTIONS: (A) IN               **
+!     **  WAVES$FROMNTBO VIA LMTO$DEDMATK, (B) IN LMTO_SIMPLEENERGYTEST2_NEW   **
+!     **  (DEDCTE). LMTO$FORCE CARRIES IT THROUGH THE SCREENING TO THE BARE   **
+!     **  STRUCTURE CONSTANTS AND TO THE POSITIONS, AND THE STRESS FOLLOWS    **
+!     **  FROM THE VIRIAL OF THE PAIR VECTORS.                   (2026-12-18) **
+!     **************************************************************************
+      SUBROUTINE LMTO$DEDMATINIT()
+!     **************************************************************************
+!     **  RESETS DE/DSBAR BEFORE THE K-POINT LOOP OF WAVES$FROMNTBO           **
+!     **************************************************************************
+      USE LMTO_MODULE, ONLY : SBAR_NEW,DEDSBAR,TDEDMAT
+      IMPLICIT NONE
+      INTEGER(4) :: NN,NNS
+!     **************************************************************************
+      TDEDMAT=.FALSE.
+      IF(.NOT.ALLOCATED(SBAR_NEW)) RETURN
+      NNS=SIZE(SBAR_NEW)
+      IF(ALLOCATED(DEDSBAR)) THEN
+        DO NN=1,SIZE(DEDSBAR)
+          IF(ALLOCATED(DEDSBAR(NN)%MAT)) DEALLOCATE(DEDSBAR(NN)%MAT)
+        ENDDO
+        DEALLOCATE(DEDSBAR)
+      END IF
+      ALLOCATE(DEDSBAR(NNS))
+      DO NN=1,NNS
+        ALLOCATE(DEDSBAR(NN)%MAT(SIZE(SBAR_NEW(NN)%MAT,1) &
+     &                          ,SIZE(SBAR_NEW(NN)%MAT,2)))
+        DEDSBAR(NN)%MAT=0.D0
+      ENDDO
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE LMTO$DEDMATDONE()
+!     **************************************************************************
+!     **  SUMS DE/DSBAR OVER THE K-POINTS OF ALL TASKS. THE TASKS OF ONE 'K'  **
+!     **  GROUP HOLD THE SAME K-POINTS, PROJECTIONS AND HTBC.                 **
+!     **************************************************************************
+      USE LMTO_MODULE, ONLY : DEDSBAR,TDEDMAT,TOLDPROJ
+      USE MPE_MODULE
+      IMPLICIT NONE
+      INTEGER(4) :: NN,NTASKS,THISTASK
+!     **************************************************************************
+      IF(.NOT.ALLOCATED(DEDSBAR)) RETURN
+      CALL MPE$QUERY('K',NTASKS,THISTASK)
+      DO NN=1,SIZE(DEDSBAR)
+        DEDSBAR(NN)%MAT=DEDSBAR(NN)%MAT/REAL(NTASKS,KIND=8)
+        CALL MPE$COMBINE('MONOMER','+',DEDSBAR(NN)%MAT)
+      ENDDO
+      TDEDMAT=.NOT.TOLDPROJ
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE LMTO_OPROJBARMAT(ISP,LMNPX,LMNTX,OPB)
+!     **************************************************************************
+!     **  <AEPHI|THETA|JBAR_AUG> OF ATOM TYPE ISP (AS PKJ%OPROJBAR IN         **
+!     **  LMTO_PCHI)                                                          **
+!     **************************************************************************
+      USE LMTO_MODULE, ONLY : POTPAR1,LNX,LOX
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)  :: ISP
+      INTEGER(4),INTENT(IN)  :: LMNPX
+      INTEGER(4),INTENT(IN)  :: LMNTX
+      REAL(8)   ,INTENT(OUT) :: OPB(LMNPX,LMNTX)
+      INTEGER(4)             :: LNP,L,LMNP,LMNP0,LMNT,IT,LT,M,NHEAD
+!     **************************************************************************
+      OPB(:,:)=0.D0
+      NHEAD=POTPAR1(ISP)%NHEAD
+      LMNP0=0
+      DO LNP=1,LNX(ISP)
+        L=LOX(LNP,ISP)
+        LMNT=0
+        DO IT=1,POTPAR1(ISP)%NTAIL
+          LT=POTPAR1(ISP)%LOFT(IT)
+          IF(LT.EQ.L) THEN
+            LMNP=LMNP0
+            DO M=1,2*LT+1
+              LMNP=LMNP+1
+              LMNT=LMNT+1
+              OPB(LMNP,LMNT)=POTPAR1(ISP)%PHIOVHT(LNP,NHEAD+IT)
+            ENDDO
+          ELSE
+            LMNT=LMNT+2*LT+1
+          END IF
+        ENDDO
+        LMNP0=LMNP0+2*L+1
+      ENDDO
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE LMTO$DEDMATK(XK,NORB,NPRO,W)
+!     **************************************************************************
+!     **  ADDS THE CONTRIBUTION OF ONE K-POINT TO DE/DSBAR THROUGH THE FIT    **
+!     **  MATRIX MAT=A^(-1) O^DAGGER, A=C^DAGGER G C, OF LMTO$PROJTONTBO_NEW: **
+!     **    DE = 2 RE SUM_IJ W_IJ DMAT_IJ                                     **
+!     **    W  = SUM_N CONJG(F_N HTBC_N) <P|PSI_N>^T     (NORB,NPRO)          **
+!     **  WITH P=W^T A^(-1) AND Q=MAT P                                       **
+!     **    DE = 2 RE SUM CONJG(P) DO - 2 RE SUM CONJG(G C (Q+Q^DAGGER)) DC   **
+!     **  O AND C CONTAIN -OPROJBAR SBAR^T AND -SBAR^T TIMES EXP(IKT).        **
+!     **************************************************************************
+      USE LMTO_MODULE, ONLY : ISPECIES,POTPAR1,LNX,LOX,OPCHI,CHT,DEDSBAR &
+     &                       ,TOLDPROJ,NSP
+      IMPLICIT NONE
+      REAL(8)   ,INTENT(IN) :: XK(3)        ! K-POINT IN RELATIVE COORDINATES
+      INTEGER(4),INTENT(IN) :: NORB
+      INTEGER(4),INTENT(IN) :: NPRO
+      COMPLEX(8),INTENT(IN) :: W(NORB,NPRO)
+      TYPE OPB_TYPE
+        REAL(8),ALLOCATABLE :: MAT(:,:)
+      END TYPE OPB_TYPE
+      TYPE(OPB_TYPE)         :: OPB(NSP)
+      COMPLEX(8),ALLOCATABLE :: OPCHIOFK(:,:),CHTOFK(:,:),GCHTOFK(:,:)
+      COMPLEX(8),ALLOCATABLE :: A(:,:),AINV(:,:),MAT(:,:),P(:,:),Q(:,:)
+      COMPLEX(8),ALLOCATABLE :: XC(:,:),CMAT(:,:)
+      INTEGER(4),ALLOCATABLE :: NPRO1(:),NPRO2(:),NORB1(:),NORB2(:),NHT1(:)
+      INTEGER(4),ALLOCATABLE :: LOF(:)
+      INTEGER(4)             :: NAT,IAT,ISP,IPRO,IORB,NHT,NHTX,IHT1,IHT2
+      INTEGER(4)             :: LMH1,LMH2,L,M,NN,IAT1,IAT2,ISP1,LMNH,LMNT
+      INTEGER(4)             :: LMNPX
+      REAL(8)                :: PI,KR,SVAR
+      COMPLEX(8)             :: EIKR
+!     **************************************************************************
+      IF(TOLDPROJ) RETURN
+      PI=4.D0*ATAN(1.D0)
+      NAT=SIZE(ISPECIES)
+      ALLOCATE(NPRO1(NAT),NPRO2(NAT),NORB1(NAT),NORB2(NAT),NHT1(NAT+1))
+      IPRO=0
+      IORB=0
+      NHT1(1)=1
+      DO IAT=1,NAT
+        ISP=ISPECIES(IAT)
+        NPRO1(IAT)=IPRO+1
+        NORB1(IAT)=IORB+1
+        IPRO=IPRO+SUM(2*LOX(:LNX(ISP),ISP)+1)
+        IORB=IORB+SUM(2*POTPAR1(ISP)%LOFH+1)
+        NPRO2(IAT)=IPRO
+        NORB2(IAT)=IORB
+        NHT1(IAT+1)=NHT1(IAT)+SUM(2*POTPAR1(ISP)%LOFH+1) &
+     &                       +SUM(2*POTPAR1(ISP)%LOFT+1)
+      ENDDO
+      NHTX=NHT1(NAT+1)-1
+      IF(IPRO.NE.NPRO.OR.IORB.NE.NORB) THEN
+        CALL ERROR$MSG('INCONSISTENT DIMENSIONS')
+        CALL ERROR$I4VAL('NPRO',NPRO)
+        CALL ERROR$I4VAL('NORB',NORB)
+        CALL ERROR$STOP('LMTO$DEDMATK')
+      END IF
+!
+!     == O, C AND G*C AS IN LMTO$PROJTONTBO_NEW ================================
+      ALLOCATE(OPCHIOFK(NPRO,NORB))
+      OPCHIOFK=(0.D0,0.D0)
+      DO NN=1,SIZE(OPCHI)
+        IAT1=OPCHI(NN)%IAT1
+        IAT2=OPCHI(NN)%IAT2
+        KR=2.D0*PI*SUM(REAL(OPCHI(NN)%IT(:))*XK(:))
+        EIKR=CMPLX(COS(KR),SIN(KR),KIND=8)
+        OPCHIOFK(NPRO1(IAT1):NPRO2(IAT1),NORB1(IAT2):NORB2(IAT2)) &
+     &     =OPCHIOFK(NPRO1(IAT1):NPRO2(IAT1),NORB1(IAT2):NORB2(IAT2)) &
+     &     +OPCHI(NN)%MAT*EIKR
+      ENDDO
+      ALLOCATE(CHTOFK(NHTX,NORB))
+      CHTOFK=(0.D0,0.D0)
+      DO NN=1,SIZE(CHT)
+        IAT1=CHT(NN)%IAT1
+        IAT2=CHT(NN)%IAT2
+        KR=2.D0*PI*SUM(REAL(CHT(NN)%IT(:))*XK(:))
+        EIKR=CMPLX(COS(KR),SIN(KR),KIND=8)
+        CHTOFK(NHT1(IAT1):NHT1(IAT1+1)-1,NORB1(IAT2):NORB2(IAT2)) &
+     &     =CHTOFK(NHT1(IAT1):NHT1(IAT1+1)-1,NORB1(IAT2):NORB2(IAT2)) &
+     &     +CHT(NN)%MAT*EIKR
+      ENDDO
+      ALLOCATE(GCHTOFK(NHTX,NORB))
+      GCHTOFK=(0.D0,0.D0)
+      DO IAT=1,NAT
+        ISP=ISPECIES(IAT)
+        NHT=POTPAR1(ISP)%NHEAD+POTPAR1(ISP)%NTAIL
+        ALLOCATE(LOF(NHT))
+        LOF(:POTPAR1(ISP)%NHEAD)=POTPAR1(ISP)%LOFH
+        LOF(POTPAR1(ISP)%NHEAD+1:)=POTPAR1(ISP)%LOFT
+        DO IHT1=1,NHT
+          L=LOF(IHT1)
+          DO IHT2=1,NHT
+            IF(LOF(IHT2).NE.L) CYCLE
+            LMH1=NHT1(IAT)-1+SUM(2*LOF(:IHT1-1)+1)
+            LMH2=NHT1(IAT)-1+SUM(2*LOF(:IHT2-1)+1)
+            SVAR=POTPAR1(ISP)%HTOV(IHT1,IHT2)
+            DO M=1,2*L+1
+              GCHTOFK(LMH1+M,:)=GCHTOFK(LMH1+M,:)+SVAR*CHTOFK(LMH2+M,:)
+            ENDDO
+          ENDDO
+        ENDDO
+        DEALLOCATE(LOF)
+      ENDDO
+!
+!     == A, MAT, P, Q AND XC=CONJG(G C (Q+Q^DAGGER)) ===========================
+      ALLOCATE(A(NORB,NORB),AINV(NORB,NORB))
+      A=MATMUL(CONJG(TRANSPOSE(CHTOFK)),GCHTOFK)
+      CALL LIB$INVERTC8(NORB,A,AINV)
+      DEALLOCATE(A)
+      ALLOCATE(MAT(NORB,NPRO))
+      MAT=MATMUL(AINV,CONJG(TRANSPOSE(OPCHIOFK)))
+      ALLOCATE(P(NPRO,NORB))
+      P=MATMUL(TRANSPOSE(W),AINV)
+      ALLOCATE(Q(NORB,NORB))
+      Q=MATMUL(MAT,P)
+      Q=Q+CONJG(TRANSPOSE(Q))
+      ALLOCATE(XC(NHTX,NORB))
+      XC=CONJG(MATMUL(GCHTOFK,Q))
+      DEALLOCATE(Q,MAT,AINV,OPCHIOFK,CHTOFK,GCHTOFK)
+!
+!     == <AEPHI|THETA|JBAR_AUG> FOR EACH ATOM TYPE =============================
+      DO ISP=1,NSP
+        LMNPX=SUM(2*LOX(:LNX(ISP),ISP)+1)
+        LMNT=SUM(2*POTPAR1(ISP)%LOFT+1)
+        ALLOCATE(OPB(ISP)%MAT(LMNPX,LMNT))
+        CALL LMTO_OPROJBARMAT(ISP,LMNPX,LMNT,OPB(ISP)%MAT)
+      ENDDO
+!
+!     == DE/DSBAR. OPCHI(NN), CHT(NN) AND SBAR_NEW(NN) BELONG TO THE SAME   ==
+!     == PAIR, WITH THE ATOMS EXCHANGED (SBAR ENTERS TRANSPOSED)             ==
+      DO NN=1,SIZE(OPCHI)
+        IAT1=OPCHI(NN)%IAT1
+        IAT2=OPCHI(NN)%IAT2
+        ISP1=ISPECIES(IAT1)
+        LMNH=SUM(2*POTPAR1(ISP1)%LOFH+1)
+        LMNT=SUM(2*POTPAR1(ISP1)%LOFT+1)
+        IF(LMNT.EQ.0) CYCLE
+        KR=2.D0*PI*SUM(REAL(OPCHI(NN)%IT(:))*XK(:))
+        EIKR=CMPLX(COS(KR),SIN(KR),KIND=8)
+        ALLOCATE(CMAT(NORB2(IAT2)-NORB1(IAT2)+1,LMNT))
+!       == FROM O: DE/DSBAR=-2RE[EIKR P_BLOCK^DAGGER OPROJBAR] ================
+        CMAT=MATMUL(CONJG(TRANSPOSE(P(NPRO1(IAT1):NPRO2(IAT1) &
+     &                               ,NORB1(IAT2):NORB2(IAT2)))),OPB(ISP1)%MAT)
+        DEDSBAR(NN)%MAT=DEDSBAR(NN)%MAT-2.D0*REAL(EIKR*CMAT,KIND=8)
+!       == FROM C: DE/DSBAR=+2RE[EIKR XC_BLOCK^T] (TAIL ROWS OF ATOM IAT1) ====
+        CMAT=TRANSPOSE(XC(NHT1(IAT1)+LMNH:NHT1(IAT1)+LMNH+LMNT-1 &
+     &                   ,NORB1(IAT2):NORB2(IAT2)))
+        DEDSBAR(NN)%MAT=DEDSBAR(NN)%MAT+2.D0*REAL(EIKR*CMAT,KIND=8)
+        DEALLOCATE(CMAT)
+      ENDDO
+      DO ISP=1,NSP
+        DEALLOCATE(OPB(ISP)%MAT)
+      ENDDO
+      DEALLOCATE(P,XC)
+      DEALLOCATE(NPRO1,NPRO2,NORB1,NORB2,NHT1)
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE LMTO_STRUCTURECONSTANTSDER(R21,K2,L1X,L2X,G,DEDR)
+!     **************************************************************************
+!     **  DEDR(I)=SUM_{LM1,LM2} G(LM1,LM2) DS(LM1,LM2)/DR21(I) FOR THE        **
+!     **  STRUCTURE CONSTANTS S OF LMTO$STRUCTURECONSTANTS,                   **
+!     **    S(LM1,LM2)=-4PI (-1)^L2 SUM_LM3 C(LM1,LM2,LM3) KAPPA^(L1+L2-L3)   **
+!     **               *H_LM3(R21)                                            **
+!     **  G IS CONTRACTED WITH THE GAUNT COEFFICIENTS FIRST, SO THAT ONLY THE **
+!     **  GRADIENT OF THE SOLID HANKEL FUNCTIONS H_LM3 IS NEEDED. IT IS TAKEN **
+!     **  BY CENTRAL DIFFERENCES WITH A STEP OF 1E-4 BOHR (RELATIVE ERROR     **
+!     **  BELOW 1E-8 AT NEIGHBOR DISTANCES).                                  **
+!     **************************************************************************
+      IMPLICIT NONE
+      REAL(8)   ,INTENT(IN) :: R21(3)
+      REAL(8)   ,INTENT(IN) :: K2
+      INTEGER(4),INTENT(IN) :: L1X
+      INTEGER(4),INTENT(IN) :: L2X
+      REAL(8)   ,INTENT(IN) :: G((L1X+1)**2,(L2X+1)**2)
+      REAL(8)   ,INTENT(OUT):: DEDR(3)
+      REAL(8)   ,PARAMETER  :: RAD=1.D-6  ! AS IN LMTO$STRUCTURECONSTANTS
+      REAL(8)   ,PARAMETER  :: HD=1.D-4
+      REAL(8)               :: PI,SVAR,CG
+      INTEGER(4)            :: L3X,LM1X,LM2X,LM3X,LM1,LM2,LM3,L,L1,L2,L3,IM,I
+      INTEGER(4)            :: LOFLM((L1X+L2X+1)**2)
+      REAL(8)               :: T((L1X+L2X+1)**2)
+      REAL(8)               :: HP((L1X+L2X+1)**2),HM((L1X+L2X+1)**2)
+      REAL(8)               :: RP(3)
+      COMPLEX(8)            :: KAPPA
+!     **************************************************************************
+      DEDR(:)=0.D0
+      IF(L1X.EQ.-1.OR.L2X.EQ.-1) RETURN
+      PI=4.D0*ATAN(1.D0)
+      L3X=L1X+L2X
+      LM1X=(L1X+1)**2
+      LM2X=(L2X+1)**2
+      LM3X=(L3X+1)**2
+      LM3=0
+      DO L=0,L3X
+        DO IM=1,2*L+1
+          LM3=LM3+1
+          LOFLM(LM3)=L
+        ENDDO
+      ENDDO
+      IF(K2.GT.0.D0) THEN
+        KAPPA=CMPLX(0.D0,-SQRT(K2),KIND=8)
+      ELSE IF(K2.LT.0.D0) THEN
+        KAPPA=CMPLX(SQRT(-K2),0.D0,KIND=8)
+      ELSE
+        KAPPA=(0.D0,0.D0)
+      END IF
+!
+!     == T(LM3)=SUM_{LM1,LM2} G(LM1,LM2) DS(LM1,LM2)/DH(LM3) ===================
+      T(:)=0.D0
+      DO LM1=1,LM1X
+        L1=LOFLM(LM1)
+        DO LM2=1,LM2X
+          IF(G(LM1,LM2).EQ.0.D0) CYCLE
+          L2=LOFLM(LM2)
+          DO LM3=1,LM3X
+            L3=LOFLM(LM3)
+            CALL SPHERICAL$GAUNT(LM1,LM2,LM3,CG)
+            IF(CG.EQ.0.D0) CYCLE
+            IF(K2.EQ.0.D0) THEN
+              IF(L3.NE.L1+L2) CYCLE
+              SVAR=1.D0
+            ELSE
+              SVAR=REAL(KAPPA**(L1+L2-L3))
+            END IF
+            T(LM3)=T(LM3)+G(LM1,LM2)*CG*SVAR*(-1.D0)**L2
+          ENDDO
+        ENDDO
+      ENDDO
+      T(:)=-4.D0*PI*T(:)
+!
+!     == GRADIENT OF THE SOLID HANKEL FUNCTIONS ================================
+      DO I=1,3
+        RP(:)=R21(:)
+        RP(I)=R21(I)+HD
+        CALL LMTO$SOLIDHANKEL(RP,RAD,K2,LM3X,HP)
+        RP(I)=R21(I)-HD
+        CALL LMTO$SOLIDHANKEL(RP,RAD,K2,LM3X,HM)
+        DEDR(I)=SUM(T(:)*(HP(:)-HM(:)))/(2.D0*HD)
+      ENDDO
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE LMTO$FORCE(NAT_,TSTRESS,FORCE,STRESS)
+!     **************************************************************************
+!     **  FORCES (=-DE/DR) AND STRESS (=+DE/DEPSILON) FROM THE DEPENDENCE OF  **
+!     **  THE NTBOS ON THE STRUCTURE, AT FIXED WAVE FUNCTIONS. THE DEPENDENCE **
+!     **  THROUGH THE PROJECTIONS IS IN WAVES$FORCE.                          **
+!     **                                                                      **
+!     **  CLUSTER WITH BARE STRUCTURE CONSTANTS S0 AND SCREENING QBAR:        **
+!     **    SBAR=E^T M^(-1) S0,  M=1-S0 QBAR,  V=M^(-1) S0                     **
+!     **    DE/DS0 = U + U V^T QBAR,  U=M^(-T) E DE/DSBAR                     **
+!     **************************************************************************
+      USE LMTO_MODULE, ONLY : TON,MODUS,K2,ISPECIES,POTPAR1,SBAR_NEW &
+     &                       ,DEDSBAR,DEDCTE,TDEDMAT,TDEDCTE
+      USE MPE_MODULE
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)  :: NAT_
+      LOGICAL(4),INTENT(IN)  :: TSTRESS
+      REAL(8)   ,INTENT(OUT) :: FORCE(3,NAT_)
+      REAL(8)   ,INTENT(OUT) :: STRESS(3,3)
+      TYPE G_TYPE
+        REAL(8),ALLOCATABLE :: MAT(:,:)
+      END TYPE G_TYPE
+      TYPE(G_TYPE),ALLOCATABLE :: G(:)
+      LOGICAL(4),SAVE        :: TWARN=.TRUE.
+      LOGICAL(4),SAVE        :: TCHECK=.TRUE.
+      INTEGER(4)             :: NTASKS,THISTASK
+      INTEGER(4)             :: NAT,NNS,NN,NN1,NN2,NAT1,N,NORB,I,J,K
+      INTEGER(4)             :: IAT,IAT1,IAT2,ISP,ISP1,ISP2,IT(3),LX,L,L1,L2
+      INTEGER(4)             :: L1X,L2X,LMNH,LMNT,LMNA,LMNOFA,LMNOFT,LMNXH
+      INTEGER(4)             :: NH,NT,NA,LH,LT,LA,MH,MT,MA,ISVAR,N2
+      INTEGER(4)             :: IA,IB,I1A,I1B,LMNA_,LMNB_,I11,I12,I21,I22
+      INTEGER(4)             :: LMN1,LMN2,IH,ITL
+      REAL(8)                :: RBAS(3,3),CENTER(3),R21(3),V3(3),SVAR,C
+      REAL(8)                :: DEDR(3,NAT_),ST(3,3)
+      REAL(8)   ,ALLOCATABLE :: R0(:,:)
+      REAL(8)   ,ALLOCATABLE :: S(:,:),GS(:,:)
+      INTEGER(4),ALLOCATABLE :: LX1(:),IATC(:),I1(:)
+      REAL(8)   ,ALLOCATABLE :: RPOS(:,:),QBAR(:)
+      REAL(8)   ,ALLOCATABLE :: S0(:,:),M(:,:),MINV(:,:),V(:,:),U(:,:)
+      REAL(8)   ,ALLOCATABLE :: GC(:,:),DEDS(:,:),S1(:,:)
+!     **************************************************************************
+      FORCE(:,:)=0.D0
+      STRESS(:,:)=0.D0
+      IF(.NOT.TON) RETURN
+      IF(MODUS.NE.'HYBRID') RETURN
+      IF(.NOT.ALLOCATED(SBAR_NEW)) RETURN
+      IF(.NOT.(TDEDMAT.AND.TDEDCTE)) THEN
+        IF(TWARN) THEN
+          PRINT*,'WARNING: NTBO STRUCTURE TERM OF FORCES AND STRESS MISSING' &
+     &          ,' (TDEDMAT=',TDEDMAT,' TDEDCTE=',TDEDCTE,')'
+          TWARN=.FALSE.
+        END IF
+        RETURN
+      END IF
+                              CALL TRACE$PUSH('LMTO$FORCE')
+                              CALL TIMING$CLOCKON('LMTO FORCE')
+      CALL MPE$QUERY('MONOMER',NTASKS,THISTASK)
+      CALL CELL$GETR8A('T0',9,RBAS)
+      NAT=SIZE(ISPECIES)
+      IF(NAT.NE.NAT_) THEN
+        CALL ERROR$MSG('INCONSISTENT NUMBER OF ATOMS')
+        CALL ERROR$STOP('LMTO$FORCE')
+      END IF
+      ALLOCATE(R0(3,NAT))
+      CALL ATOMLIST$GETR8A('R(0)',0,3*NAT,R0)
+      NNS=SIZE(SBAR_NEW)
+      ALLOCATE(G(NNS))
+      DO NN=1,NNS
+        ALLOCATE(G(NN)%MAT(SIZE(DEDSBAR(NN)%MAT,1),SIZE(DEDSBAR(NN)%MAT,2)))
+        G(NN)%MAT=DEDSBAR(NN)%MAT
+      ENDDO
+      DEDR(:,:)=0.D0
+      ST(:,:)=0.D0
+!
+!     ==========================================================================
+!     == TAILED EXPANSION CTE (SEE LMTO_TAILEDEXPANSION)                      ==
+!     ==========================================================================
+      DO NN=1,NNS
+        IAT1=SBAR_NEW(NN)%IAT1
+        IAT2=SBAR_NEW(NN)%IAT2
+        IT=SBAR_NEW(NN)%IT
+        ISP1=ISPECIES(IAT1)
+        ISP2=ISPECIES(IAT2)
+        LMNXH=SUM(2*POTPAR1(ISP1)%LOFH+1)
+        IF(IAT1.EQ.IAT2.AND.SUM(IT**2).EQ.0) THEN
+          N2=SIZE(SBAR_NEW(NN)%MAT,2)
+          G(NN)%MAT=G(NN)%MAT-TRANSPOSE(DEDCTE(IAT1)%MAT(LMNXH+1:LMNXH+N2,:))
+        ELSE
+          CENTER=R0(:,IAT1)-R0(:,IAT2) &
+     &          -RBAS(:,1)*IT(1)-RBAS(:,2)*IT(2)-RBAS(:,3)*IT(3)
+          L1X=MAXVAL(POTPAR1(ISP2)%LOFT,DIM=1)
+          L2X=MAXVAL(POTPAR1(ISP1)%TAILED%LOX,DIM=1)
+          IF(SIZE(POTPAR1(ISP2)%LOFT).EQ.0)      L1X=0
+          IF(SIZE(POTPAR1(ISP2)%TAILED%LOX).EQ.0)L2X=0
+          ALLOCATE(S((L1X+1)**2,(L2X+1)**2))
+          ALLOCATE(GS((L1X+1)**2,(L2X+1)**2))
+          CALL LMTO$STRUCTURECONSTANTS(CENTER,K2,L1X,L2X,S)
+          GS=0.D0
+          LMNH=0
+          DO NH=1,POTPAR1(ISP1)%NHEAD
+            LH=POTPAR1(ISP1)%LOFH(NH)
+            DO MH=1,2*LH+1
+              LMNH=LMNH+1
+              LMNT=0
+              DO NT=1,POTPAR1(ISP2)%NTAIL
+                LT=POTPAR1(ISP2)%LOFT(NT)
+                LMNOFT=LT**2
+                DO MT=1,2*LT+1
+                  LMNT=LMNT+1
+                  LMNOFT=LMNOFT+1
+                  LMNA=SUM(2*POTPAR1(ISP1)%LOFH+1)+SUM(2*POTPAR1(ISP1)%LOFT+1)
+                  ISVAR=POTPAR1(ISP1)%NHEAD+POTPAR1(ISP1)%NTAIL+1
+                  DO NA=ISVAR,POTPAR1(ISP1)%TAILED%LNX
+                    LA=POTPAR1(ISP1)%TAILED%LOX(NA)
+                    LMNOFA=LA**2
+                    DO MA=1,2*LA+1
+                      LMNA=LMNA+1
+                      LMNOFA=LMNOFA+1
+                      C=DEDCTE(IAT1)%MAT(LMNA,LMNH)
+                      IF(C.EQ.0.D0) CYCLE
+                      GS(LMNOFT,LMNOFA)=GS(LMNOFT,LMNOFA) &
+     &                       -C*SBAR_NEW(NN)%MAT(LMNH,LMNT)*POTPAR1(ISP2)%QBAR(NT)
+                      G(NN)%MAT(LMNH,LMNT)=G(NN)%MAT(LMNH,LMNT) &
+     &                       -C*POTPAR1(ISP2)%QBAR(NT)*S(LMNOFT,LMNOFA)
+                    ENDDO
+                  ENDDO
+                ENDDO
+              ENDDO
+            ENDDO
+          ENDDO
+          IF(MOD(NN-1,NTASKS).EQ.THISTASK-1) THEN
+            CALL LMTO_STRUCTURECONSTANTSDER(CENTER,K2,L1X,L2X,GS,V3)
+            DEDR(:,IAT1)=DEDR(:,IAT1)+V3(:)
+            DEDR(:,IAT2)=DEDR(:,IAT2)-V3(:)
+            DO I=1,3
+              DO J=1,3
+                ST(I,J)=ST(I,J)+V3(I)*CENTER(J)
+              ENDDO
+            ENDDO
+          END IF
+          DEALLOCATE(S,GS)
+        END IF
+      ENDDO
+!
+!     ==========================================================================
+!     == SCREENED STRUCTURE CONSTANTS OF EACH CLUSTER                         ==
+!     == (CLUSTER AS IN LMTO$MAKESTRUCTURECONSTANTS)                          ==
+!     ==========================================================================
+      DO IAT1=1,NAT
+        IF(MOD(IAT1-1,NTASKS).NE.THISTASK-1) CYCLE
+        NN1=0
+        NN2=-1
+        DO NN=1,NNS
+          IF(SBAR_NEW(NN)%IAT1.NE.IAT1) CYCLE
+          IF(NN1.EQ.0) NN1=NN
+          NN2=NN
+        ENDDO
+        IF(NN1.EQ.0) CYCLE
+        NAT1=NN2-NN1+1
+        ALLOCATE(LX1(NAT1),IATC(NAT1),I1(NAT1),RPOS(3,NAT1))
+        N=0
+        DO NN=NN1,NN2
+          IAT2=SBAR_NEW(NN)%IAT2
+          ISP=ISPECIES(IAT2)
+          LX=-1
+          IF(POTPAR1(ISP)%NHEAD.NE.0)LX=MAX(LX,MAXVAL(POTPAR1(ISP)%LOFH))
+          IF(POTPAR1(ISP)%NTAIL.NE.0)LX=MAX(LX,MAXVAL(POTPAR1(ISP)%LOFT))
+          I1(NN-NN1+1)=N
+          N=N+(LX+1)**2
+          LX1(NN-NN1+1)=LX
+          IATC(NN-NN1+1)=IAT2
+          IT=SBAR_NEW(NN)%IT
+          RPOS(:,NN-NN1+1)=R0(:,IAT2)+RBAS(:,1)*REAL(IT(1),KIND=8) &
+     &                               +RBAS(:,2)*REAL(IT(2),KIND=8) &
+     &                               +RBAS(:,3)*REAL(IT(3),KIND=8)
+        ENDDO
+        NORB=(LX1(1)+1)**2
+        IF(NORB.EQ.0.OR.N.EQ.0) THEN
+          DEALLOCATE(LX1,IATC,I1,RPOS)
+          CYCLE
+        END IF
+        ALLOCATE(QBAR(N))
+        QBAR(:)=0.D0
+        DO K=1,NAT1
+          ISP=ISPECIES(IATC(K))
+          DO ITL=1,POTPAR1(ISP)%NTAIL
+            L=POTPAR1(ISP)%LOFT(ITL)
+            QBAR(I1(K)+L**2+1:I1(K)+(L+1)**2)=POTPAR1(ISP)%QBAR(ITL)
+          ENDDO
+        ENDDO
+!
+!       == BARE STRUCTURE CONSTANTS (AS LMTO$CLUSTERSTRUCTURECONSTANTS) =======
+        ALLOCATE(S0(N,N))
+        S0(:,:)=0.D0
+        DO IA=1,NAT1
+          LMNA_=(LX1(IA)+1)**2
+          DO IB=1,NAT1
+            IF(IB.EQ.IA) CYCLE
+            LMNB_=(LX1(IB)+1)**2
+            ALLOCATE(S1(LMNA_,LMNB_))
+            CALL LMTO$STRUCTURECONSTANTS(RPOS(:,IB)-RPOS(:,IA),K2 &
+     &                                  ,LX1(IA),LX1(IB),S1)
+            S0(I1(IA)+1:I1(IA)+LMNA_,I1(IB)+1:I1(IB)+LMNB_)=S1
+            DEALLOCATE(S1)
+          ENDDO
+        ENDDO
+!
+!       == M=1-S0*QBAR, V=M^(-1)S0 (ROWS 1:NORB OF V ARE SBAR) ================
+        ALLOCATE(M(N,N),MINV(N,N),V(N,N))
+        DO J=1,N
+          M(:,J)=-S0(:,J)*QBAR(J)
+          M(J,J)=M(J,J)+1.D0
+        ENDDO
+        CALL LIB$INVERTR8(N,M,MINV)
+        V=MATMUL(MINV,S0)
+!
+!       == DE/DSBAR OF THE CLUSTER FROM THE BLOCKS (INVERSE OF THE MAPPING  ==
+!       == IN LMTO$MAKESTRUCTURECONSTANTS)                                   ==
+        ALLOCATE(GC(NORB,N))
+        GC(:,:)=0.D0
+        SVAR=0.D0
+        ISP1=ISPECIES(IAT1)
+        DO NN=NN1,NN2
+          K=NN-NN1+1
+          ISP2=ISPECIES(IATC(K))
+          LMN2=0
+          DO ITL=1,POTPAR1(ISP2)%NTAIL
+            L2=POTPAR1(ISP2)%LOFT(ITL)
+            I21=I1(K)+L2**2+1
+            I22=I1(K)+(L2+1)**2
+            LMN1=0
+            DO IH=1,POTPAR1(ISP1)%NHEAD
+              L1=POTPAR1(ISP1)%LOFH(IH)
+              I11=L1**2+1
+              I12=(L1+1)**2
+              GC(I11:I12,I21:I22)=GC(I11:I12,I21:I22) &
+     &               +G(NN)%MAT(LMN1+1:LMN1+2*L1+1,LMN2+1:LMN2+2*L2+1)
+              SVAR=MAX(SVAR,MAXVAL(ABS(V(I11:I12,I21:I22) &
+     &               -SBAR_NEW(NN)%MAT(LMN1+1:LMN1+2*L1+1,LMN2+1:LMN2+2*L2+1))))
+              LMN1=LMN1+2*L1+1
+            ENDDO
+            LMN2=LMN2+2*L2+1
+          ENDDO
+        ENDDO
+        IF(TCHECK) THEN
+          PRINT*,'LMTO$FORCE: MAX|SBAR(RECOMPUTED)-SBAR| FOR ATOM ',IAT1,SVAR
+          IF(SVAR.GT.1.D-6) THEN
+            CALL ERROR$MSG('RECOMPUTED STRUCTURE CONSTANTS DIFFER')
+            CALL ERROR$R8VAL('MAX DEVIATION',SVAR)
+            CALL ERROR$STOP('LMTO$FORCE')
+          END IF
+        END IF
+!
+!       == DE/DS0=U+U V^T QBAR, U=M^(-T) E GC ==================================
+        ALLOCATE(U(N,N),DEDS(N,N))
+        U=MATMUL(TRANSPOSE(MINV(1:NORB,:)),GC)
+        DEDS=MATMUL(U,TRANSPOSE(V))
+        DO J=1,N
+          DEDS(:,J)=U(:,J)+DEDS(:,J)*QBAR(J)
+        ENDDO
+!
+!       == BARE STRUCTURE CONSTANTS DEPEND ON R(B)-R(A) ========================
+        DO IA=1,NAT1
+          LMNA_=(LX1(IA)+1)**2
+          DO IB=1,NAT1
+            IF(IB.EQ.IA) CYCLE
+            LMNB_=(LX1(IB)+1)**2
+            R21(:)=RPOS(:,IB)-RPOS(:,IA)
+            CALL LMTO_STRUCTURECONSTANTSDER(R21,K2,LX1(IA),LX1(IB) &
+     &           ,DEDS(I1(IA)+1:I1(IA)+LMNA_,I1(IB)+1:I1(IB)+LMNB_),V3)
+            DEDR(:,IATC(IB))=DEDR(:,IATC(IB))+V3(:)
+            DEDR(:,IATC(IA))=DEDR(:,IATC(IA))-V3(:)
+            DO I=1,3
+              DO J=1,3
+                ST(I,J)=ST(I,J)+V3(I)*R21(J)
+              ENDDO
+            ENDDO
+          ENDDO
+        ENDDO
+        DEALLOCATE(U,DEDS,GC,M,MINV,V,S0,QBAR)
+        DEALLOCATE(LX1,IATC,I1,RPOS)
+      ENDDO
+      TCHECK=.FALSE.
+!
+      CALL MPE$COMBINE('MONOMER','+',DEDR)
+      CALL MPE$COMBINE('MONOMER','+',ST)
+      FORCE(:,:)=-DEDR(:,:)
+      IF(TSTRESS) STRESS(:,:)=ST(:,:)
+      DO NN=1,NNS
+        DEALLOCATE(G(NN)%MAT)
+      ENDDO
+      DEALLOCATE(G,R0)
+                              CALL TIMING$CLOCKOFF('LMTO FORCE')
+                              CALL TRACE$POP()
       RETURN
       END

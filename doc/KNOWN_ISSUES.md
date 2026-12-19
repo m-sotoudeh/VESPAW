@@ -21,19 +21,19 @@ occupations (`OPTIMIZER='EDFT' MIXER='VARIATIONAL'`).
   geometry to geometry, stops an L-BFGS relaxation of a molecule near
   0.05 eV/Å (H2O in a 10 Å box); relax molecules and slabs with
   `MIXER='PULAY'` (H2O then converges to 0.004 eV/Å in 7 geometries).
-- **L-BFGS limitations.** `!RDYN OPTIMIZER='LBFGS'` refuses
-  `!CONSTRAINTS` (fixed atoms are not yet projected out of forces and
-  steps); the L-BFGS history is not written to the restart file, so a
-  continued relaxation starts with a fresh history. A relaxed cell keeps
+- **L-BFGS limitations.** `!RDYN OPTIMIZER='LBFGS'` supports frozen
+  atoms (`!CONSTRAINTS !FREEZE`) but refuses other constraints. The
+  history is kept in the restart file only if the reference cell and the
+  set of variables are unchanged. A relaxed cell keeps
   the plane-wave basis of the starting cell (Pulay stress); take the
   final energy from a static run at the relaxed cell.
-- **Large cells from random wave functions.** For Si with 216 atoms,
-  HM started from random orbitals does not converge: the Hamiltonian of
-  the random orbitals is far from the minimum, and every proposed step
-  raises the energy. A longer warm-up does not help. Workaround: about
-  30 steps of friction dynamics (`OPTIMIZER='MD'`), then a restart with
-  HM and RMM-DIIS, which then converges in about 20 iterations. With
-  Davidson, HM stalls 2.8 meV above the minimum in this cell.
+- **Large cells from random wave functions.** Si with 216 atoms at Γ
+  (Davidson, `GAMMASUPER=T`) now converges from random orbitals in 33
+  iterations. In October 2026 HM stalled or failed there. The cold start
+  from atomic orbitals (`!PSIDYN STARTWAVE='ATOMIC'`) starts 56 H lower,
+  with a five times smaller potential residual, and converges to the same
+  energy in 27 iterations. If a large cell still stalls from random
+  orbitals, use the atomic start or a few steps of friction dynamics.
 - **Orbital-dependent hybrids in large magnetic cells.** The onsite
   exact-exchange operator is built from the current orbitals and is not
   a variable of HM. For MgMn2O4 (56 atoms, PBE0r) the energy of a
@@ -43,8 +43,12 @@ occupations (`OPTIMIZER='EDFT' MIXER='VARIATIONAL'`).
   (`VESPAW_VARMIX_BESTPSI=1`) lowers the energy but does not remove the
   cycle. CaMnO3-δ and NiO converge normally.
 - **Symmetry with dense k meshes.** fcc Al with 12³ k-points and
-  `SYMMETRY=T` converges to the right energy but needs 93 instead of 13
-  iterations (39 rejected steps); the 8³ case of the suite is unaffected.
+  `SYMMETRY=T` converges to the right energy but needs 69 instead of 17
+  iterations (23 rejected steps). The 8³ case of the suite is unaffected.
+  The rejected trial points have a small potential residual but an energy
+  well above the minimum, so some quantity that the residual does not
+  measure is not yet converged there. More Davidson sweeps per step do
+  not change this.
 - **PBE-SL0r ghost states at unphysical densities.** Far from
   self-consistency, the one-center SCAN-L double counting can produce
   deep spurious eigenstates (−70 to −100 eV). Start PBE-SL0r from a
@@ -54,12 +58,14 @@ occupations (`OPTIMIZER='EDFT' MIXER='VARIATIONAL'`).
   state below the physical minimum. Seed the spin order with an orbital
   potential (`!ORBPOT`, then `!ORBPOT_OFF`), as in `testsuite/nio_afm`.
 - **Delocalized meta-GGA (`TSCANDELOC=T`).** Cold starts can become
-  numerically unstable, and the restart is only readable by another
-  `TSCANDELOC=T` run. The onsite PBE-SL0r recipe is better validated.
+  numerically unstable. Start from a converged PBE restart (restart
+  files are exchangeable in both directions). Forces are sensitive to the
+  real-space grid: for MgO the r²SCAN force differs from a finite
+  difference by 1.6 % at 30 Ry and by 0.3 % at 45 Ry (SCAN more), while
+  the stress agrees within 0.01 %. Use a higher cutoff for relaxations.
 - **`GAMMASUPER=T` with plane-wave hybrids.** The half-sphere storage
   is not yet implemented in the Fock exchange; `!FOCK` refuses it. The
   standard Γ-point storage works with hybrids.
-- **Dipole correction:** the stress is not corrected.
 - **Bit-level reproducibility.** Repeated runs can differ by ~3×10⁻¹⁰ H
   (vectorization order). Compare results with a tolerance, not bitwise.
 

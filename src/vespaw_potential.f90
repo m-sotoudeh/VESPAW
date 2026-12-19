@@ -932,7 +932,8 @@
         TAUTOT(:,:)=TAUKIN(:,:)
         TAUTOT(:,1)=TAUTOT(:,1)+RWORK(:,1)
         CALL POTENTIAL_XC_TSCAN(NSPIN,NRL,NRL,NR1GLOB*NR2*NR3,CELLVOL &
-     &                 ,RHOE,GRHO,TAUTOT,EXC,VTAUKIN)
+     &                 ,RHOE,GRHO,TAUTOT,EXC,VTAUKIN,TSTRESS,STRESS1)
+        STRESST(:,:)=STRESST(:,:)+STRESS1(:,:)
 !       == FORCE ON THE PSEUDO-CORE TAU: F=-INT VTAU*NABLA(PSTAUCORE) ====
         RWORK(:,1)=VTAUKIN(:,1)
         CALL PLANEWAVE$SUPFFT('RTOG',1,NGL,CTAU,NRL,RWORK)
@@ -2055,7 +2056,7 @@
 !**     ROUTINE -- UNAFFECTED BY THIS FIX.                             **
 !***********************************************************************
       SUBROUTINE POTENTIAL_XC_TSCAN(NSPIN,NNRX,NNR,NNRSCAL,CELLVOL &
-     &                              ,RHO,GRHO,TAU,EXC,VTAU)
+     &                              ,RHO,GRHO,TAU,EXC,VTAU,TSTRESS,STRESS)
 !     ******************************************************************
 !     **  ENERGY: EXCHANGE BY EXACT SPIN SCALING (SCAN_XSIG_TAU) PLUS  **
 !     **  SPIN-POLARIZED SCAN CORRELATION (SCAN_C_EDENS) OF            **
@@ -2077,7 +2078,11 @@
       REAL(8)   ,INTENT(IN)   :: TAU(NNR,NSPIN)  ! (T,Z) CONVENTION, LIKE RHO
       REAL(8)   ,INTENT(OUT)  :: EXC
       REAL(8)   ,INTENT(OUT)  :: VTAU(NNR,NSPIN) ! D(EXC)/D(TAU), (T,Z) CONVENTION
+      LOGICAL(4),INTENT(IN)   :: TSTRESS
+      REAL(8)   ,INTENT(OUT)  :: STRESS(3,3)     ! D(EXC)/D(EPS) OF THE GRID TERMS
       REAL(8)   ,PARAMETER    :: RHOMIN=1.D-8
+      REAL(8)                  :: GIN(3,2),RIN(2),TIN(2),DIAG,ST(3,3)
+      INTEGER(4)               :: I,J,ISP
       LOGICAL(4)               :: TSPIN,TCORR
       INTEGER(4)               :: IR
       REAL(8)                  :: RHOT,RHOS,RHOUP,RHODN
@@ -2094,8 +2099,20 @@
       CALL DFT$GETL4('CORRELATION',TCORR)
       VTAU(:,:)=0.D0
       SSXC=0.D0
+      STRESS(:,:)=0.D0
+      DIAG=0.D0
+      ST(:,:)=0.D0
       DO IR=1,NNR
         RHOT=RHO(IR,1)
+!       == INPUT DENSITY, GRADIENT AND TAU, KEPT FOR THE STRESS ========
+        RIN(:)=0.D0
+        TIN(:)=0.D0
+        GIN(:,:)=0.D0
+        DO ISP=1,NSPIN
+          RIN(ISP)=RHO(IR,ISP)
+          TIN(ISP)=TAU(IR,ISP)
+          GIN(:,ISP)=GRHO(IR,:,ISP)
+        ENDDO
         IF(RHOT.LT.RHOMIN) THEN
           RHO(IR,1)=0.D0
           IF(TSPIN) RHO(IR,NSPIN)=0.D0
@@ -2194,7 +2211,32 @@
 !       == GRAD RHOUP=(GRAD RHOT+GRAD RHOS)/2, GRAD RHODN=(..-..)/2    ==
         GRHO(IR,:,1)=GVUP2*GUP(:)+GVDN2*GDN(:)+2.D0*GVC2*GT(:)
         IF(TSPIN) GRHO(IR,:,NSPIN)=GVUP2*GUP(:)-GVDN2*GDN(:)
+!
+!       == STRESS OF THE GRID TERMS (SAME CONVENTION AS POTENTIAL_XC): ==
+!       == DE/DEPS_IJ = DELTA_IJ*(E-RHO*V-GRAD(RHO).G-TAU*VTAU)        ==
+!       ==              -G_I*D_J(RHO)                                  ==
+!       == WITH G=D(E)/D(GRAD RHO), SUMMED OVER THE (T,Z) COMPONENTS.  ==
+!       == THE REMAINING TERM -VTAU*SUM_N F_N D_I(PSI)*D_J(PSI) NEEDS  ==
+!       == THE ORBITALS AND IS ADDED IN THE WAVE-FUNCTION STRESS.      ==
+        IF(TSTRESS) THEN
+          DIAG=DIAG+EXUP+EXDN+EC
+          DO ISP=1,NSPIN
+            DIAG=DIAG-RIN(ISP)*RHO(IR,ISP)-TIN(ISP)*VTAU(IR,ISP) &
+     &               -SUM(GIN(:,ISP)*GRHO(IR,:,ISP))
+            DO I=1,3
+              DO J=1,3
+                ST(I,J)=ST(I,J)-GRHO(IR,I,ISP)*GIN(J,ISP)
+              ENDDO
+            ENDDO
+          ENDDO
+        END IF
       ENDDO
+      IF(TSTRESS) THEN
+        DO I=1,3
+          ST(I,I)=ST(I,I)+DIAG
+        ENDDO
+        STRESS(:,:)=0.5D0*(ST(:,:)+TRANSPOSE(ST(:,:)))*CELLVOL/DBLE(NNRSCAL)
+      END IF
       EXC=SSXC*CELLVOL/DBLE(NNRSCAL)
       IF(EXC.NE.EXC) THEN
         CALL ERROR$MSG('POTENTIAL_XC_TSCAN')

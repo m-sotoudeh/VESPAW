@@ -69,6 +69,9 @@
                               CALL TIMING$CLOCKON('RESTART I/O')
         CALL READRESTART
                               CALL TIMING$CLOCKOFF('RESTART I/O')
+      ELSE
+!       == COLD START: ATOMIC ORBITALS INSTEAD OF RANDOM ONES IF REQUESTED ==
+        CALL WAVES$ATOMICSTART()
       END IF
 !
 !     ================================================================

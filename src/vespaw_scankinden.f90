@@ -214,3 +214,72 @@
                                CALL TRACE$POP
       RETURN
       END
+!
+!     ..................................................................
+      SUBROUTINE WAVES_TAUSTRESS(NGL,NRL,NDIM,NB,NBH,F,PSIOFG,VTAU,TMAT)
+!     ******************************************************************
+!     **  ORBITAL PART OF THE META-GGA STRESS. UNDER A STRAIN EPS AT   **
+!     **  FIXED PLANE-WAVE COEFFICIENTS THE KINETIC-ENERGY DENSITY     **
+!     **  CHANGES AS                                                   **
+!     **     D(TAU)/D(EPS_IJ) = -DELTA_IJ*TAU - T_IJ ,                 **
+!     **     T_IJ(R) = SUM_N F_N RE[ D_I(PSI_N)^* D_J(PSI_N) ](R).     **
+!     **  THE DELTA_IJ PART IS ADDED WITH THE GRID TERMS IN            **
+!     **  POTENTIAL_XC_TSCAN. THIS ROUTINE RETURNS                     **
+!     **     TMAT(I,J) = SUM_R VTAU(R) T_IJ(R)                         **
+!     **  (WITHOUT THE INTEGRATION WEIGHT); THE CALLER MULTIPLIES BY   **
+!     **  -CELLVOL/NR. SAME SCOPE AS WAVES_KINETICDENSITY: NDIM=1, NO  **
+!     **  TINV.                                                        **
+!     ******************************************************************
+      IMPLICIT NONE
+      INTEGER(4),INTENT(IN)  :: NGL
+      INTEGER(4),INTENT(IN)  :: NRL
+      INTEGER(4),INTENT(IN)  :: NDIM
+      INTEGER(4),INTENT(IN)  :: NB
+      INTEGER(4),INTENT(IN)  :: NBH
+      REAL(8)   ,INTENT(IN)  :: F(NB)
+      COMPLEX(8),INTENT(IN)  :: PSIOFG(NGL,NDIM,NBH)
+      REAL(8)   ,INTENT(IN)  :: VTAU(NRL)
+      REAL(8)   ,INTENT(OUT) :: TMAT(3,3)
+      COMPLEX(8),ALLOCATABLE :: CG(:),DR(:,:)
+      REAL(8)   ,ALLOCATABLE :: GVEC(:,:)
+      LOGICAL(4)             :: TINV
+      INTEGER(4)             :: IB,IG,IR,I,J
+      COMPLEX(8),PARAMETER   :: CI=(0.D0,1.D0)
+!     ******************************************************************
+                               CALL TRACE$PUSH('WAVES_TAUSTRESS')
+      CALL PLANEWAVE$GETL4('TINV',TINV)
+      IF(TINV.OR.NDIM.NE.1.OR.NBH.NE.NB) THEN
+        CALL ERROR$MSG('META-GGA STRESS: ONLY NDIM=1 WITHOUT TINV')
+        CALL ERROR$STOP('WAVES_TAUSTRESS')
+      END IF
+      ALLOCATE(GVEC(3,NGL))
+      CALL PLANEWAVE$GETR8A('GVEC',3*NGL,GVEC)
+      ALLOCATE(CG(NGL))
+      ALLOCATE(DR(NRL,3))
+      TMAT(:,:)=0.D0
+      DO IB=1,NB
+        IF(F(IB).EQ.0.D0) CYCLE
+        DO I=1,3
+          DO IG=1,NGL
+            CG(IG)=CI*GVEC(I,IG)*PSIOFG(IG,1,IB)
+          ENDDO
+          CALL PLANEWAVE$FFT('GTOR',1,NGL,CG,NRL,DR(:,I))
+        ENDDO
+        DO I=1,3
+          DO J=I,3
+            DO IR=1,NRL
+              TMAT(I,J)=TMAT(I,J)+F(IB)*VTAU(IR) &
+     &                 *REAL(CONJG(DR(IR,I))*DR(IR,J),KIND=8)
+            ENDDO
+          ENDDO
+        ENDDO
+      ENDDO
+      DO I=1,3
+        DO J=I+1,3
+          TMAT(J,I)=TMAT(I,J)
+        ENDDO
+      ENDDO
+      DEALLOCATE(GVEC,CG,DR)
+                               CALL TRACE$POP
+      RETURN
+      END

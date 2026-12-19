@@ -1,0 +1,69 @@
+{
+  "description": "MgO rocksalt (PBE0r: onsite exact exchange in natural tight-binding orbitals, SCALERCUT=2, 4x4x4 k, 30 Ry) with O displaced by 0.05 AA along x: analytical force and stress against central finite differences of the energy (displacement +-0.01 AA; strain +-0.1% at a fixed plane-wave basis, cutoff scaled by (1+eps)^-2). Guards the structure term of the onsite hybrids: the dependence of the screened structure constants SBAR on positions and cell, through the local-orbital fit and the tailed expansion (LMTO$FORCE). Before 2026-12-18 it was missing: force off by 1.7 %, dE/deps by 2.2 %.",
+  "inputs": [
+    "mgo.cntl",
+    "mgo.strc"
+  ],
+  "timeout": 3600,
+  "defaults": {
+    "@EPW@": "30.",
+    "@LUNIT@": "4.256483",
+    "@X2@": "0.51174679"
+  },
+  "runs": {
+    "c": {
+      "subs": {}
+    },
+    "xp": {
+      "subs": {
+        "@X2@": "0.5140961474"
+      }
+    },
+    "xm": {
+      "subs": {
+        "@X2@": "0.5093974326"
+      }
+    },
+    "sp": {
+      "subs": {
+        "@LUNIT@": "4.2607394830",
+        "@EPW@": "29.9400898801"
+      }
+    },
+    "sm": {
+      "subs": {
+        "@LUNIT@": "4.2522265170",
+        "@EPW@": "30.0600901202"
+      }
+    }
+  },
+  "checks": [
+    {
+      "run": "c",
+      "quantity": "energy",
+      "value": -55.0800140567,
+      "tol": 2e-06,
+      "reference": "2026-12-18, fd_paper mgo_pbe0r: force -0.0047719 vs FD -0.0047681 H/bohr, dE/deps 0.474548 vs FD 0.474491 H"
+    }
+  ],
+  "fd": [
+    {
+      "quantity": "force:O_2:x",
+      "run": "c",
+      "plus": "xp",
+      "minus": "xm",
+      "step": 0.0188973,
+      "factor": -1.0,
+      "tol": 2e-05
+    },
+    {
+      "quantity": "dedeps_trace",
+      "run": "c",
+      "plus": "sp",
+      "minus": "sm",
+      "step": 0.001,
+      "factor": 1.0,
+      "tol": 0.0005
+    }
+  ]
+}

@@ -178,6 +178,7 @@ REAL(8)   ,POINTER     :: PSTAUCOREOFG(:) !(NGX) PSEUDO-CORE KIN.-EN. DENSITY
 REAL(8)   ,POINTER     :: VHATOFG(:)   !(NGX)
 REAL(8)   ,POINTER     :: NHATPRIMEOFG(:)  !(NGX)
 REAL(8)   ,POINTER     :: PROOFG(:,:)  !(NR,LNX)  
+REAL(8)   ,POINTER     :: PSPHIOFG(:,:)=>NULL() !(NG,LNX) WINDOWED PS PARTIAL WAVES (ATOMIC START)
 LOGICAL(4)             :: LOCORBINI=.FALSE. !LOCAL ORBS ARE INITIALIZED IF TRUE
 REAL(8)                :: LOCORBRAD(4)=5.D0  ! RADIUS OF LOCAL ORBITALS
 INTEGER(4)             :: LOCORBNOFL(4)=0 ! #(LOCAL ORBITALS PER L)
@@ -1032,6 +1033,64 @@ END MODULE SETUP_MODULE
       END  
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE SETUP_PSPHIOFG()
+!     **************************************************************************
+!     **  BESSEL TRANSFORMS OF THE PSEUDO PARTIAL WAVES OF THE SELECTED SETUP, **
+!     **  USED AS LOCALIZED ATOMIC ORBITALS FOR THE ATOMIC-ORBITAL START       **
+!     **  (WAVES$ATOMICSTART). EACH PARTIAL WAVE IS KEPT OUTWARD FROM RBOX     **
+!     **  WHILE IT DECAYS, UP TO ITS FIRST NODE OR MINIMUM OF |PHI| BEYOND     **
+!     **  RBOX, AT MOST 3*RBOX (RCUT), AND TAPERED BY COS**2 FROM 0.7*RCUT TO  **
+!     **  RCUT. A CUT AT RBOX ITSELF LEAVES ORBITALS THAT ARE TOO COMPACT: THE **
+!     **  FIRST HAMILTONIAN OF SI8 WAS THEN WORSE THAN THAT OF RANDOM ORBITALS.**
+!     **************************************************************************
+      USE SETUP_MODULE
+      IMPLICIT NONE
+      INTEGER(4)           :: NR,NG,LN,IR,IR0
+      REAL(8),ALLOCATABLE  :: R(:),F(:)
+      REAL(8)              :: PI,RB,RCUT,X,W
+!     **************************************************************************
+      PI=4.D0*ATAN(1.D0)
+      CALL RADIAL$GETI4(THIS%GID,'NR',NR)
+      CALL RADIAL$GETI4(THIS%GIDG,'NR',NG)
+      ALLOCATE(R(NR),F(NR))
+      CALL RADIAL$R(THIS%GID,NR,R)
+      RB=THIS%RBOX
+      IF(RB.LE.0.D0) RB=MAXVAL(R)/6.D0
+      ALLOCATE(THIS%PSPHIOFG(NG,THIS%LNX))
+      DO LN=1,THIS%LNX
+        F(:)=THIS%PSPHI(:,LN)
+!       == FIRST NODE OR MINIMUM OF |F| BEYOND RBOX, AT MOST 3*RBOX =========
+        RCUT=MIN(3.D0*RB,R(NR))
+        IR0=0
+        DO IR=2,NR-1
+          IF(R(IR).LE.RB) CYCLE
+          IF(R(IR).GE.RCUT) EXIT
+          IF(F(IR)*F(IR+1).LE.0.D0.OR.ABS(F(IR+1)).GT.ABS(F(IR))) THEN
+            IR0=IR
+            EXIT
+          END IF
+        ENDDO
+        IF(IR0.GT.0) RCUT=R(IR0)
+        DO IR=1,NR
+          IF(R(IR).LE.0.7D0*RCUT) THEN
+            W=1.D0
+          ELSE IF(R(IR).LT.RCUT) THEN
+            X=(R(IR)-0.7D0*RCUT)/(0.3D0*RCUT)
+            W=COS(0.5D0*PI*X)**2
+          ELSE
+            W=0.D0
+          END IF
+          F(IR)=F(IR)*W
+        ENDDO
+        CALL RADIAL$BESSELTRANSFORM(THIS%LOX(LN),THIS%GID,NR,F,THIS%GIDG,NG &
+     &                             ,THIS%PSPHIOFG(:,LN))
+        THIS%PSPHIOFG(:,LN)=4.D0*PI*THIS%PSPHIOFG(:,LN)
+      ENDDO
+      DEALLOCATE(R,F)
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
       SUBROUTINE SETUP$GETFOFG(ID,TDER,IND,NG_,G2,CELLVOL,F)
 !     ******************************************************************
 !     **                                                              **
@@ -1067,6 +1126,16 @@ END MODULE SETUP_MODULE
           CALL ERROR$STOP('SETUP$GETFOFG')
         END IF
         FOFG(:)=THIS%PROOFG(:,IND)
+      ELSE IF(ID.EQ.'PSPHI') THEN
+!       == PSEUDO PARTIAL WAVES, CUT OFF SMOOTHLY BETWEEN RBOX AND 1.5*RBOX,==
+!       == AS LOCALIZED ATOMIC ORBITALS FOR THE INITIAL WAVE FUNCTIONS     ==
+        IF(IND.LT.1.OR.IND.GT.THIS%LNX) THEN
+          CALL ERROR$MSG('LN OUT OF RANGE')
+          CALL ERROR$CHVAL('ID',ID)
+          CALL ERROR$STOP('SETUP$GETFOFG')
+        END IF
+        IF(.NOT.ASSOCIATED(THIS%PSPHIOFG)) CALL SETUP_PSPHIOFG()
+        FOFG(:)=THIS%PSPHIOFG(:,IND)
       ELSE IF(ID.EQ.'PSCORE') THEN
         FOFG(:)=THIS%PSCOREOFG(:)
       ELSE IF(ID.EQ.'PSTAUCORE') THEN
