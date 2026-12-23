@@ -4732,6 +4732,63 @@ END IF
       END
 !
 !     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE LMTO$HAMILOPVEC(ID,N,X)
+!     **************************************************************************
+!     **  THE HYBRID HAMILTONIAN HAMILOP AS ONE REAL VECTOR, FOR THE          **
+!     **  VARIATIONAL MIXER. ID='SIZE' RETURNS ITS LENGTH IN N (0 IF NO       **
+!     **  HYBRID HAMILTONIAN EXISTS), 'GET' COPIES HAMILOP INTO X AND 'SET'   **
+!     **  COPIES X INTO HAMILOP. THE ORDER IS THAT OF THE PAIR LIST.          **
+!     **************************************************************************
+      USE LMTO_MODULE, ONLY : HAMILOP,THAMILOP
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN)    :: ID
+      INTEGER(4)  ,INTENT(INOUT) :: N
+      REAL(8)     ,INTENT(INOUT) :: X(*)
+      INTEGER(4)                 :: NN,M,I0
+!     **************************************************************************
+      IF(ID.EQ.'SIZE') THEN
+        N=0
+        IF(.NOT.THAMILOP) RETURN
+        DO NN=1,SIZE(HAMILOP)
+          N=N+HAMILOP(NN)%N1*HAMILOP(NN)%N2*HAMILOP(NN)%N3
+        ENDDO
+        RETURN
+      END IF
+      IF(.NOT.THAMILOP) THEN
+        CALL ERROR$MSG('NO HYBRID HAMILTONIAN TO PACK OR UNPACK')
+        CALL ERROR$CHVAL('ID',ID)
+        CALL ERROR$STOP('LMTO$HAMILOPVEC')
+      END IF
+      I0=0
+      DO NN=1,SIZE(HAMILOP)
+        M=HAMILOP(NN)%N1*HAMILOP(NN)%N2*HAMILOP(NN)%N3
+        IF(I0+M.GT.N) THEN
+          CALL ERROR$MSG('VECTOR TOO SHORT FOR THE HYBRID HAMILTONIAN')
+          CALL ERROR$I4VAL('N',N)
+          CALL ERROR$STOP('LMTO$HAMILOPVEC')
+        END IF
+        IF(ID.EQ.'GET') THEN
+          X(I0+1:I0+M)=RESHAPE(HAMILOP(NN)%MAT,(/M/))
+        ELSE IF(ID.EQ.'SET') THEN
+          HAMILOP(NN)%MAT=RESHAPE(X(I0+1:I0+M) &
+     &               ,(/HAMILOP(NN)%N1,HAMILOP(NN)%N2,HAMILOP(NN)%N3/))
+        ELSE
+          CALL ERROR$MSG('ID NOT RECOGNIZED')
+          CALL ERROR$CHVAL('ID',ID)
+          CALL ERROR$STOP('LMTO$HAMILOPVEC')
+        END IF
+        I0=I0+M
+      ENDDO
+      IF(I0.NE.N) THEN
+        CALL ERROR$MSG('SIZE OF THE HYBRID HAMILTONIAN HAS CHANGED')
+        CALL ERROR$I4VAL('N',N)
+        CALL ERROR$I4VAL('EXPECTED',I0)
+        CALL ERROR$STOP('LMTO$HAMILOPVEC')
+      END IF
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
       SUBROUTINE LMTO$APPLYHAMILOP(XK,ISPIN,NDIM,NB,NPRO,PROJ,HPROJ)
 !     **************************************************************************
 !     **  HPROJ=<P|H_HYB|PSI> FOR ARBITRARY PSI GIVEN BY ITS PROJECTIONS      **

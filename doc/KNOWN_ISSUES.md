@@ -36,17 +36,6 @@ occupations (`OPTIMIZER='EDFT' MIXER='VARIATIONAL'`).
   with a five times smaller potential residual, and converges to the same
   energy in 27 iterations. If a large cell still stalls from random
   orbitals, use the atomic start or a few steps of friction dynamics.
-- **Orbital-dependent hybrids in large magnetic cells.** The onsite
-  exact-exchange operator is built from the current orbitals and is not
-  a variable of HM. For MgMn2O4 (56 atoms, PBE0r) the energy of a
-  Hamiltonian then depends on the orbitals it is evaluated with:
-  evaluated again from other orbitals, the Hamiltonian of the lowest
-  accepted point gives an energy 0.2 to 0.3 H higher. The line search
-  therefore cycles (half of all trial steps rejected, no convergence in
-  300 steps). Keeping the orbitals of the best point
-  (`VESPAW_VARMIX_BESTPSI=1`) lowers the energy but does not remove the
-  cycle, and the 2026-12-19 changes to the Anderson step do not help
-  either. CaMnO3-δ and NiO converge normally.
 - **PBE-SL0r ghost states at unphysical densities.** Far from
   self-consistency, the one-center SCAN-L double counting can produce
   deep spurious eigenstates (−70 to −100 eV). Start PBE-SL0r from a

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Variational SCF with the onsite hybrids (PBE0r, PBE-SL0r, SCAN0r,
+  r²SCAN0r): the exchange operator in the local-orbital basis is now
+  one of the variables of the line search. Before, it was rebuilt from
+  the current orbitals at every step, so that the energy of a given set
+  of variables depended on the orbital history. MgMn₂O₄ (56 atoms,
+  PBE0r) cycled for 300 steps and now converges in 114, certified by the
+  restart test, 2.3 eV lower than the best point of the old run. MgO
+  hybrids need 10 to 15 % fewer steps, NiO hybrids up to 36 % more.
+  `VESPAW_DIAG_HYBOUT=1` restores the old scheme.
+- Variational SCF: the restart after a stagnating residual is skipped
+  once the residual is below 10⁻⁵ H². At smaller residuals it slowed
+  down NiO, whose residual fluctuates without stagnating.
 - Variational SCF (`MIXER='VARIATIONAL'`): after a rejected trial point
   whose potential residual is ten times smaller than that of the last
   accepted point, the Anderson step also extrapolates the one-center

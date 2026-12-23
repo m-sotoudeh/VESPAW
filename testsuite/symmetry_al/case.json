@@ -1,12 +1,13 @@
 {
-  "description": "Space-group symmetry (!KPOINTS SYMMETRY=T) on fcc Al (metal, Mermin T=1000 K, 8x8x8 k): 48 operations mapping the FFT grid onto itself, so the density is symmetrized exactly in real space; exercises exactly degenerate bands at time-reversal-invariant k-points (super wave functions) in every iterative solver",
+  "description": "Space-group symmetry (!KPOINTS SYMMETRY=T) on fcc Al (metal, Mermin T=1000 K, 8x8x8 k, and 12x12x12 k in sym12_dav): 48 operations mapping the FFT grid onto itself, so the density is symmetrized exactly in real space; exercises exactly degenerate bands at time-reversal-invariant k-points (super wave functions) in every iterative solver",
   "inputs": [
     "al.cntl",
     "al.strc"
   ],
   "timeout": 7200,
   "defaults": {
-    "@SYM@": "T"
+    "@SYM@": "T",
+    "@DIV@": "8 8 8"
   },
   "runs": {
     "full": {
@@ -30,6 +31,13 @@
         "@PSIDYN@": "OPTIMIZER='CG' MIXER='VARIATIONAL' SAFEORTHO=F STOP=T"
       }
     },
+    "sym12_dav": {
+      "subs": {
+        "@DIV@": "12 12 12",
+        "@PSIDYN@": "OPTIMIZER='DAV' MIXER='VARIATIONAL' SAFEORTHO=F STOP=T"
+      },
+      "note": "12x12x12 k with symmetry: before 2026-12-19 the one-center Hamiltonian lagged and the run needed 69 iterations (full mesh 12)"
+    },
     "sym_edft": {
       "subs": {
         "@PSIDYN@": "OPTIMIZER='EDFT' MIXER='VARIATIONAL' SAFEORTHO=F STOP=T",
@@ -39,7 +47,22 @@
       "optional": true
     }
   },
-  "checks": [],
+  "checks": [
+    {
+      "run": "sym12_dav",
+      "quantity": "energy",
+      "value": -2.1059893404,
+      "tol": 1e-06,
+      "reference": "2026-12-19 equal to the full 12x12x12 mesh (-2.1059893404 H, SYMMETRY=F)"
+    },
+    {
+      "run": "sym12_dav",
+      "quantity": "iterations",
+      "value": 20,
+      "tol": 10,
+      "reference": "16 iterations after the adaptive one-center extrapolation (cba0c15), 69 before"
+    }
+  ],
   "agree": [
     {
       "runs": [
