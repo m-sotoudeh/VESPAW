@@ -1,0 +1,23 @@
+# HG -- hg_hbs_v2 with two f projectors (NPRO 2 2 2 2), promoted 2026-12-15. With one f projector the f channel
+#   only described the 4f shell; its scattering in the valence window was off (phase_check.py), more so the
+#   larger the radius, which made the volume too large.
+# ACWF volume error fcc/bcc (bench protocol, fixed k-mesh): hg_hbs_v2 +2.2/+4.3 %  ->  hg_hbs_v3 +0.28/+1.05 %; VASP PBE.54 +2.00/+3.31 %
+#   (regression_hard/setup_verification, fit_80ry.txt). Oxides: see AUDIT.md.
+# Header of hg_hbs_v2 follows.
+# HG -- PAW setup (HBS semicore), whole n=5 shell + 4f in the valence (ZV=34), radii 0.5 RCOV.
+# ACWF test (PBE, 80 Ry, fcc/bcc volume error vs all-electron):
+#   hg_hbs_v2 +2.2/+4.3 % (VASP Hg +2.0/+4.1 %: the error is the protocol, not the setup)
+#   (regression_hard/setup_verification, fit_80ry.txt; runs of 2026-12-01/02)
+# Restored 2026-12-04: between 2026-12-03 and 2026-12-04 this file held a ZV=12 candidate
+#   that fails the ghost test (p overlap not positive definite) and was never benchmarked.
+#
+  !SPECIES NAME='HG' NPRO=2 2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='HG_HBS_SC_V3' EL='HG' ZV=34. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

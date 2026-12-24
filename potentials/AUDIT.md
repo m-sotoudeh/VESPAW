@@ -175,6 +175,40 @@ a wrong energy.
   Cl XO -0.13 %. The noble-gas oxides are barely bound (B0 0.4-14 GPa, E(V) spans 1-3 meV over the
   EOS range): He -2.39/-0.11, Ne -3.79/-2.42, Ar +0.47/-1.18 %, with clean fits (jackknife spread
   0.2-0.8 %), so a sub-meV energy error moves V0 by percent; their metal benchmarks are within 0.5 %.
+  Continued 2026-12-12/13: Cl2O -0.19, Ga -0.09/-0.19, Ge -0.01/+0.07, As -0.14/+0.06,
+  Se -0.06/+0.04, Br +0.01/+0.14, Kr +0.22/-1.09 (noble gas), Nb +0.36/+0.27, Mo +0.36/+0.24,
+  Tc +0.35/+0.32, Ru +0.28/+0.18, Rh +0.21/+0.18, Ag +0.18/+0.15, Cd +0.27/+0.09, In +0.02/+0.19,
+  FO -0.20 %. The dense-k X2O points of Cl Ga Ge Se Br took 1-3 h (2 threads) and were rerun
+  without the 2 h limit. The 4d metals sit at +0.2 to +0.4 % in both oxides.
+- **Pd with semicore (2026-12-13).** `pd_hbs_v2` (ZV 10) gives PdO +1.62 % with B0 +35 % and a
+  ghost-state collapse at the largest Pd2O volume, and its oxide SCF stalls (more than 100 steps).
+  `pd_hbs_sc_v1` adds the 4s4p shell (ZV 18, the `ag_hbs_sc_v2` recipe, radii 0.5 RCOV, LAMBDA 6):
+  fcc/bcc/XO/X2O +0.18/+0.19/+1.62/-0.03 -> +0.29/+0.30/+0.23/+0.09 %, B0 within 1.2 %.
+- **5d setups with two f projectors (2026-12-15).** The full-shell 5d setups (`*_ndlss_sc_v1` for
+  Hf-Pt, `hg_hbs_v2`) carry 4f in the valence but had one f projector (`NPRO=2 2 2 1`), which only
+  describes the 4f shell. The PAW minus all-electron phase shift at RCOV (setup report, `phase_check.py`)
+  was 1e-4 rad for s, p, d but -0.005 to -0.06 rad for f in the valence window, and it grew with the
+  radius like the volume error (Os fcc: radius 0.45/0.5/0.6 RCOV gave +0.25/+0.46/+1.25 %, 0.4 a ghost).
+  With `NPRO=2 2 2 2` the f error drops below 3e-4 rad, no ghost. Volume error fcc/bcc, fixed k-mesh,
+  old -> new (VASP PBE.54 in brackets): Hf +0.17/+0.26 -> -0.13/-0.11 (-0.40/-0.33), Ta +0.29/+0.27 ->
+  -0.17/-0.21 (-0.02/-0.01), W +0.38/+0.15 -> -0.05/-0.31 (+0.15/+0.06), Re +0.37/+0.03 -> -0.14/-0.18
+  (+0.44/+0.54), Os +0.46/+0.63 -> -0.18/-0.09 (-0.09/-0.02), Ir +0.69/+0.67 -> -0.09/-0.05
+  (+0.15/+0.07), Pt +0.66/+0.76 -> -0.13/-0.05 (-0.28/-0.13), Hg +2.2/+4.3 -> +0.28/+1.05 (+2.00/+3.31).
+  Promoted as `<el>_ndlss_sc_v2` and `hg_hbs_v3`. This resolves the 5d offset under Open. Au (`au_hbs_v2`,
+  ZV 11, no 4f) has an f error of 2e-4 rad and is unchanged. The Hg error was a setup error, not the
+  protocol: VASP Hg has the same +2/+3 %, which made it look like one. Oxides (2026-12-24): all 48
+  (6 oxides x 8 elements) are excellent (20) or good (28), none poor. V0 within -0.20 to +0.21 %, nu
+  0.02 to 0.28, the largest Hg XO3 (0.28) and Ta X2O (0.23). Full fits in `fit_80ry.txt`.
+- **Slow SCF for Pt X2O3, Pt X2O5 and Os X2O5 (2026-12-21, closed 2026-12-24).** At 80 Ry with
+  Mermin 500 K these oxides need 100-136 SCF iterations at 12-16 min each, and several points ran into
+  the 20 h limit with the energy nearly flat. With a 30 h limit every point converged normally (up to
+  24 h). `acwf.py fit --accept-stalled` was added for this case (last SCF energy of a timed-out point
+  with at least 20 iterations and a last-5 spread within 1e-4 eV per cell), but no point needed it.
+- **VASP references with one k-mesh (2026-12-14).** The VASP decks set KSPACING per volume, so the
+  mesh changed inside the EOS and put steps into E(V) (negative B1 for some 5d metals). `vasp_eos.py`
+  now uses one mesh from the V0 cell, as `acwf.py`. The 5d VASP columns were rerun: Os, Ir, Pt, Au
+  within 0.3 %. VASP Re_pv runs with the new decks (+0.44/+0.54 %); why the old
+  Re decks failed was not traced.
 - Rejected and untested candidate setups are kept in the development repository, not in the release.
 
 ### Open
@@ -190,7 +224,7 @@ a wrong energy.
   setups (and on Cs/Ba bcc) is fixed: its fallback step used the Kerker-filtered residual, which
   together with the unfiltered one-center part is not a descent direction. MATCHAE stays opt-in
   (re-benchmark of 2026-12-05, see Changes).
-- **5d setups about 1 % too large (HBS, history).** Re Os Ir Pt Au Ta W (v1 and v2, every ZV tested) and Hf sit
+- **5d setups about 1 % too large (HBS, history; RESOLVED 2026-12-15: one f projector, see Changes).** Re Os Ir Pt Au Ta W (v1 and v2, every ZV tested) and Hf sit
   at +0.5 to +1.5 %, where VASP gives -0.5 to +0.4 % in the same protocol, so the setup error is
   about +1.1 %. The 4d metals (Mo, Ag, Pd) agree with VASP. Ruled out: the cutoff (120 Ry gives the
   same volumes as 80 Ry to 0.05 % for all 16 elements tested), the protocol (VASP), and the
@@ -209,9 +243,8 @@ a wrong energy.
   Au ZV 11 -6.9 % vs VASP 0 %). Resolved by MATCHAE (see the update above).
 - Oxides of the remaining elements, and the slow SCF start of the low-symmetry transition-metal oxides.
 - The heavy lanthanides (+2 to +3 %) are too large. Nd (-1.5 / -2.2 %) is close to VASP Nd (-1.0 / -1.4 %).
-- VASP Re (Re and Re_pv) fails in this VASP build (non-Hermitian subspace matrix, energies to
-  -1e9 eV, also with ALGO=All and without scaLAPACK), so Re has no VASP reference. VASP Gd (4f in the
-  valence) gives no usable fit.
+- VASP Gd (4f in the valence) gives no usable fit. (VASP Re_pv runs with the one-mesh decks
+  of 2026-12-14.)
 - Bi is 0.6 % below VASP (I resolved 2026-12-09, see Changes).
 - Noble-gas oxides (hypothetical, barely bound) 1-4 % too small, see the 2026-12-11 entry.
 
@@ -226,7 +259,7 @@ a wrong energy.
 | Ar | `ar_hbs_v1` | 8 | +0.46 % | +0.40 % | 0.47 / 0.40 | fair | Ar | +0.01 / +0.28 % | 0.10 / 0.29 |
 | As | `as_hbs_sc_v3` | 15 | -0.01 % | -0.22 % | 0.07 / 0.32 | good | As | -0.65 / -0.29 % | 0.83 / 0.40 |
 | At | `at_hbs_sc_v2` | 17 | -0.06 % | +0.06 % | 0.10 / 0.41 | fair | At | -0.67 / -0.47 % | 0.69 / 4.18 |
-| Au | `au_hbs_v2` | 11 | -0.34 % | -0.58 % | 0.35 / 0.59 | fair | Au | -0.12 / +0.01 % | 0.14 / 0.32 |
+| Au | `au_hbs_v2` | 11 | -0.34 % | -0.58 % | 0.35 / 0.59 | fair | Au | -0.12 / -0.40 % | 0.14 / 0.41 |
 | B | `b_ndlss_v0` | 3 | -0.11 % | -0.10 % | 0.11 / 0.16 | good | - | - | - |
 | Ba | `ba_hbs_sc_v2` | 10 | -0.18 % | -0.13 % | 0.28 / 0.18 | good | - | - | - |
 | Be | `be_hbs_sc_v1` | 4 | +0.06 % | +0.16 % | 0.09 / 0.16 | good | - | - | - |
@@ -258,12 +291,12 @@ a wrong energy.
 | H | `h_ndlss_v0` | 1 | +0.54 % | +0.46 % | 0.55 / 0.47 | fair | - | - | - |
 | Ha | `ha_hbs_sc_v1` | 27 | - | - | - | not tested | - | - | - |
 | He | `he_hbs_v1` | 2 | +0.44 % | +0.50 % | 0.46 / 0.50 | fair | - | - | - |
-| Hf | `hf_ndlss_sc_v1` | 26 | - | - | - | not tested | Hf_pv | -0.54 / -0.30 % | 0.63 / 0.44 |
-| Hg | `hg_hbs_v2` | 34 | +2.18 % | +4.26 % | 2.49 / 5.22 | poor | Hg | +2.00 / +4.10 % | 2.29 / 4.56 |
+| Hf | `hf_ndlss_sc_v2` | 26 | -0.13 % | -0.11 % | 0.14 / 0.18 | good | Hf_pv | -0.40 / -0.33 % | 0.40 / 0.35 |
+| Hg | `hg_hbs_v3` | 34 | +0.28 % | +1.05 % | 0.93 / 1.40 | poor | Hg | +2.00 / +3.31 % | 2.29 / 3.32 |
 | Ho | `ho_hbs_sc_v2` | 21 | -1.08 % | -0.44 % | 1.10 / 16.43 | poor | Ho | -13.07 / -10.81 % | 14.13 / 11.57 |
 | I | `i_hbs_v2` | 7 | +0.36 % | -0.01 % | 0.37 / 0.09 | fair | I | -0.34 / -0.52 % | 0.38 / 0.60 |
 | In | `in_hbs_sc_v2` | 21 | +0.13 % | +0.45 % | 0.31 / 0.46 | fair | In_d | +0.08 / +0.48 % | 0.35 / 0.48 |
-| Ir | `ir_ndlss_sc_v1` | 31 | - | - | - | not tested | Ir | +0.37 / -0.03 % | 2.90 / 0.11 |
+| Ir | `ir_ndlss_sc_v2` | 31 | -0.09 % | -0.05 % | 0.13 / 0.07 | good | Ir | +0.15 / +0.07 % | 0.15 / 0.08 |
 | K | `k_hbs_sc_v1` | 9 | -0.06 % | -0.01 % | 0.06 / 0.02 | excellent | - | - | - |
 | Kr | `kr_hbs_v1` | 8 | +0.13 % | -0.03 % | 0.15 / 0.07 | good | Kr | +0.64 / +0.71 % | 0.64 / 0.75 |
 | La | `la_hbs_sc_v2` | 11 | +0.17 % | -0.42 % | 0.22 / 0.42 | fair | La | +0.95 / +0.33 % | 1.29 / 2.86 |
@@ -283,19 +316,19 @@ a wrong energy.
 | No | `no_ndlss_sc_v0` | 24 | - | - | - | not tested | - | - | - |
 | Np | `np_hbs_sc_v2` | 15 | -0.13 % | -0.12 % | 0.13 / 0.17 | good | Np | -0.28 / -0.28 % | 0.29 / 0.35 |
 | O | `o_ndlss_v0` | 6 | -0.46 % | -0.45 % | 0.48 / 0.46 | fair | - | - | - |
-| Os | `os_ndlss_sc_v1` | 30 | - | - | - | not tested | Os | +0.12 / -0.08 % | 0.43 / 0.24 |
+| Os | `os_ndlss_sc_v2` | 30 | -0.18 % | -0.09 % | 0.18 / 0.17 | good | Os | -0.09 / -0.02 % | 0.14 / 0.11 |
 | P | `p_ndlss_v0` | 5 | +0.16 % | +0.04 % | 0.22 / 0.10 | good | - | - | - |
 | Pa | `pa_hbs_sc_v1` | 13 | +0.22 % | +0.25 % | 0.32 / 0.30 | good | Pa | +0.11 / +0.13 % | 0.16 / 0.36 |
 | Pb | `pb_hbs_sc_v2` | 36 | +0.41 % | +0.45 % | 0.42 / 0.73 | fair | Pb_d | -0.00 / -0.25 % | 0.08 / 0.87 |
-| Pd | `pd_hbs_v2` | 10 | +0.18 % | +0.19 % | 0.18 / 0.19 | good | Pd | -0.10 / -0.50 % | 0.10 / 0.52 |
+| Pd | `pd_hbs_sc_v1` | 18 | +0.29 % | +0.30 % | 0.29 / 0.30 | good | Pd | -0.10 / -0.50 % | 0.10 / 0.52 |
 | Pm | `pm_hbs_sc_v2` | 15 | +1.02 % | +1.14 % | 1.03 / 1.20 | poor | Pm | -2.77 / -2.64 % | 2.99 / 3.10 |
 | Po | `po_hbs_sc_v2` | 16 | -0.13 % | +0.06 % | 0.16 / 0.10 | good | Po_d | -0.11 / +0.05 % | 0.11 / 0.06 |
 | Pr | `pr_hbs_sc_v3` | 13 | +0.29 % | +0.68 % | 0.33 / 0.76 | fair | Pr | -1.21 / -2.15 % | 1.21 / 2.20 |
-| Pt | `pt_ndlss_sc_v1` | 32 | - | - | - | not tested | Pt | -0.21 / +0.18 % | 0.36 / 2.22 |
+| Pt | `pt_ndlss_sc_v2` | 32 | -0.13 % | -0.05 % | 0.14 / 0.09 | good | Pt | -0.28 / -0.13 % | 0.28 / 0.13 |
 | Pu | `pu_hbs_sc_v2` | 16 | -0.29 % | -0.34 % | 0.29 / 0.35 | fair | Pu | -0.32 / -0.41 % | 0.35 / 0.43 |
 | Ra | `ra_hbs_sc_v1` | 10 | -0.48 % | +0.08 % | 0.53 / 0.44 | fair | - | - | - |
 | Rb | `rb_hbs_sc_v1` | 9 | -0.13 % | -0.22 % | 0.14 / 0.23 | good | - | - | - |
-| Re | `re_ndlss_sc_v1` | 29 | - | - | - | not tested | Re_pv | +4.25 / +0.48 % | 10.86 / 10.11 |
+| Re | `re_ndlss_sc_v2` | 29 | -0.14 % | -0.18 % | 0.15 / 0.20 | good | Re_pv | +0.44 / +0.54 % | 0.45 / 0.54 |
 | Rf | `rf_hbs_sc_v1` | 26 | - | - | - | not tested | - | - | - |
 | Rh | `rh_hbs_sc_v1` | 17 | +0.26 % | +0.21 % | 0.26 / 0.21 | good | - | - | - |
 | Rn | `rn_hbs_v1` | 8 | -0.37 % | -0.01 % | 0.41 / 0.04 | fair | - | - | - |
@@ -308,7 +341,7 @@ a wrong energy.
 | Sm | `sm_hbs_sc_v2` | 16 | -0.46 % | +1.39 % | 0.53 / 1.57 | poor | Sm | -4.71 / -6.40 % | 5.10 / 7.38 |
 | Sn | `sn_hbs_sc_v2` | 22 | +0.95 % | +0.67 % | 1.33 / 0.67 | poor | Sn_d | +0.96 / +0.58 % | 2.19 / 0.59 |
 | Sr | `sr_hbs_sc_v1` | 10 | -0.20 % | -0.32 % | 0.21 / 0.36 | fair | - | - | - |
-| Ta | `ta_ndlss_sc_v1` | 27 | - | - | - | not tested | Ta_pv | +0.06 / +0.08 % | 0.11 / 0.27 |
+| Ta | `ta_ndlss_sc_v2` | 27 | -0.17 % | -0.21 % | 0.24 / 0.24 | good | Ta_pv | -0.02 / -0.01 % | 0.05 / 0.06 |
 | Tb | `tb_hbs_sc_v2` | 19 | -0.88 % | -1.12 % | 1.28 / 1.82 | poor | Tb | -12.28 / -11.28 % | 13.26 / 12.07 |
 | Tc | `tc_hbs_sc_v1` | 15 | +0.20 % | +0.24 % | 0.20 / 0.24 | good | - | - | - |
 | Te | `te_hbs_sc_v2` | 16 | -0.36 % | +0.42 % | 0.62 / 0.46 | fair | Te | -1.17 / -0.37 % | 1.51 / 0.37 |
@@ -318,7 +351,7 @@ a wrong energy.
 | Tm | `tm_hbs_sc_v2` | 23 | -0.14 % | -0.11 % | 0.17 / 0.29 | good | Tm | -11.99 / -10.28 % | 12.83 / 10.96 |
 | U | `u_hbs_sc_v1` | 14 | -0.18 % | -0.64 % | 0.35 / 0.67 | fair | U | -0.05 / -0.30 % | 0.10 / 0.31 |
 | V | `v_hbs_sc_v1` | 13 | +0.01 % | -0.01 % | 0.01 / 0.02 | excellent | V_sv | +0.09 / +0.16 % | 0.09 / 0.17 |
-| W | `w_ndlss_sc_v1` | 28 | - | - | - | not tested | W_sv | +0.16 / +0.06 % | 0.17 / 0.07 |
+| W | `w_ndlss_sc_v2` | 28 | -0.05 % | -0.31 % | 0.20 / 0.32 | good | W_sv | +0.15 / +0.06 % | 0.16 / 0.07 |
 | Xe | `xe_hbs_v1` | 8 | -0.29 % | +0.30 % | 0.32 / 0.31 | good | Xe | +0.78 / +0.81 % | 0.79 / 0.81 |
 | Y | `y_hbs_sc_v1` | 11 | -0.12 % | +0.05 % | 0.12 / 0.08 | good | - | - | - |
 | Yb | `yb_hbs_sc_v1` | 24 | +0.84 % | +0.85 % | 0.85 / 0.88 | fair | Yb | +2.74 / +2.71 % | 9.05 / 11.27 |

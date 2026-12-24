@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Run-time diagnosis: when the SCF ends without converging, the `.prot`
+  status section, the summary and standard error name what went wrong,
+  from the last 20 iterations of the last geometry: diverging
+  (`SCF-410`), stalled (`SCF-411`), still converging when `NSTEP` was
+  reached (`SCF-412`) or oscillating (`SCF-413`), each with a remedy. A
+  converged SCF whose restart test finds a lower energy is marked
+  `SCF-414`. An energy that becomes not a number now stops the run at
+  once (`SCF-405`) instead of running the remaining steps. The divergence
+  of damped wave-function dynamics (`SCF-406`) and a wave-function mass
+  too large for hydrogen (`INP-116`) have catalog entries with a remedy
+  instead of the "may be a bug" message. See `ERRORS.md`.
+- Atomic-orbital start: the mixing of degenerate atomic shells no longer
+  depends on the order of the atoms in the input. NiO with shuffled and
+  sorted atoms now starts at the same energy (it differed by 4.8 eV).
+  The default stays `STARTWAVE='RANDOM'`, which a full regression run
+  with the atomic start as default did not improve on average.
+- L-BFGS relaxations of molecules with the variational SCF no longer
+  stall near 0.05 eV/Å: H₂O in a 10 Å box relaxes to 0.01 eV/Å in 8
+  geometries.
 - Variational SCF with the onsite hybrids (PBE0r, PBE-SL0r, SCAN0r,
   r²SCAN0r): the exchange operator in the local-orbital basis is now
   one of the variables of the line search. Before, it was rebuilt from

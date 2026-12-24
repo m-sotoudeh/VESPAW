@@ -18,11 +18,11 @@ occupations (`OPTIMIZER='EDFT' MIXER='VARIATIONAL'`).
   Hamiltonian when the residual has not fallen for six accepted steps
   (at most three times per geometry). For a water layer in an 18 Å cell
   (`h2o_dipole`) HM then needs 49 instead of 69 steps and agrees with
-  friction dynamics within 0.4 µH. The same floor, about 10⁻⁵ H and
-  different from geometry to geometry, stopped an L-BFGS relaxation of
-  a molecule near 0.05 eV/Å (H2O in a 10 Å box, not yet retested with
-  the restart). Relax molecules and slabs with `MIXER='PULAY'` (H2O then
-  converges to 0.004 eV/Å in 7 geometries).
+  friction dynamics within 0.4 µH. The same floor used to stop L-BFGS
+  relaxations of molecules near 0.05 eV/Å. With the restart, H2O in a
+  10 Å box relaxes to 0.01 eV/Å in 8 geometries (121 SCF iterations).
+  `MIXER='PULAY'` is still somewhat faster for molecules and slabs (6
+  geometries, 93 iterations).
 - **L-BFGS limitations.** `!RDYN OPTIMIZER='LBFGS'` supports frozen
   atoms (`!CONSTRAINTS !FREEZE`) but refuses other constraints. The
   history is kept in the restart file only if the reference cell and the

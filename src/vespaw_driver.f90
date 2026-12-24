@@ -515,6 +515,7 @@
         IF(TMOVED) THEN
 !         __ NEW ENERGY SURFACE: RESTART THE SCF HISTORIES________________
           CALL MIXER$NEWGEOMETRY()
+          CALL PROTREPORT$NEWGEOMETRY()
           TFIRSTEDIFF=.TRUE.
         END IF
       ELSE

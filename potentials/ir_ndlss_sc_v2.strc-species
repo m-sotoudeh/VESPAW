@@ -1,0 +1,16 @@
+# IR -- ir_ndlss_sc_v1 with two f projectors (NPRO 2 2 2 2), promoted 2026-12-15. With one f projector the f channel
+#   only described the 4f shell; its scattering in the valence window was off (phase_check.py), more so the
+#   larger the radius, which made the volume too large.
+# ACWF volume error fcc/bcc (bench protocol, fixed k-mesh): ir_ndlss_sc_v1 +0.69/+0.67 %  ->  ir_ndlss_sc_v2 -0.09/-0.05 %; VASP PBE.54 +0.15/+0.07 %
+#   (regression_hard/setup_verification, fit_80ry.txt). Oxides: see AUDIT.md.
+# Header of ir_ndlss_sc_v1 follows.
+# IR -- NDLSS semicore v1 (whole n=5 shell + 4f in the valence, radii 0.5 RCOV), promoted 2026-12-04. ACWF volume error fcc/bcc +0.90/+0.58 % (HBS v1/v2: +1.44/+1.03 %), see AUDIT.md
+  !SPECIES NAME='IR' NPRO=2 2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='IR_NDLSS_SC_V2' EL='IR' ZV=31. TYPE='NDLSS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

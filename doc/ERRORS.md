@@ -60,6 +60,7 @@ what to do.
 | `INP-113` | `READIN_DFT` | invalid `ANGULARXC` | `'EXACT'` or `'TAYLOR'` |
 | `INP-114` | `BUFFER$READ` | extra or missing `!END` in the `.cntl` or `.strc` file | `vespaw check FILE.cntl` shows the line |
 | `INP-115` | `ATOMLIB$SCNTLLOOKUPONE` | unknown setup `TYPE` in `!SPECIES!AUGMENT` | `'NDLSS'`, `'HBS'` or `'KERKER'` |
+| `INP-116` | `ATOMS__INITIALIZE` | the wave-function mass dragged by a light atom (usually H) exceeds 70 % of its mass | the default mass grows as 10·DT²: reduce `DT`, set a smaller `MPSI` in `!CONTROL!PSIDYN`, or a larger mass (`M=` in `!SPECIES`) |
 | `RST-201` | `RESTART$CHECK` | restart file incomplete | `START=T`, or an earlier copy |
 | `RST-202` | `READRESTART` | not a VESPAW restart file | check the file, or `START=T` |
 | `RST-203` | `WAVES_READPSI` | k-point mesh changed | keep the mesh, or `START=T` |
@@ -71,7 +72,25 @@ what to do.
 | `SCF-402` | `DYNOCC_MERMIN` | Fermi level not found | check charge, spin, `EMPTY` |
 | `SCF-403` | `DYNOCC__PROPAGATE` | band energy far outside the physical range | far below the valence: ghost state, use another setup; diverging: smaller step or another optimizer |
 | `SCF-404` | `PROTREPORT$GHOSTCHECK` | the final state has occupied bands spread far beyond the atomic valence levels (spread > largest atomic valence spread + 1.5 H): it collapsed into a ghost state of a setup, the energy is not physical; the .prot status reads COLLAPSED INTO A GHOST STATE | use the recommended setup (`potentials/RECOMMENDED.txt`) or another one (`potentials/AUDIT.md`) |
+| `SCF-406` | `WAVES_ORTHO_X` | the wave functions could not be orthonormalized: the wave-function dynamics diverged | use the variational SCF (`OPTIMIZER='DAV' MIXER='VARIATIONAL'`), or for damped dynamics a smaller `DT` at the same `MPSI`, a larger `FRIC`, or `SAFEORTHO=F` for the first 5 to 10 steps |
+| `SCF-405` | `PROTREPORT$ITERATION` | the total energy became not a number | restart from the last restart file with a smaller step, `SAFEORTHO=T` or Davidson. From a cold start, converge PBE first or use `STARTWAVE='ATOMIC'` |
 | `RES-501` | `FILEHANDLER…` | file could not be opened or closed | directory, permissions, disk space, concurrent runs |
+
+## Run-time warnings
+
+When the SCF ends without converging, VESPAW looks at the last 20
+iterations of the last geometry and names what went wrong. The warning
+appears in the status section and the summary of the `.prot` file and on
+standard error. It does not change the exit status, and the run keeps its
+results and restart file.
+
+| Code | Problem | What to do |
+|---|---|---|
+| `SCF-410` | the residual grew (by more than a factor 3) or became not a number: diverging | restart with a smaller step (`DT`, `FRIC`), `SAFEORTHO=T` or Davidson. From a cold start, converge PBE first or use `STARTWAVE='ATOMIC'` |
+| `SCF-411` | the residual no longer decreases: stalled (the share of rejected variational steps is given when it is above 40 %) | start from a converged PBE restart, try `STARTWAVE='ATOMIC'` or Davidson, seed the spin order (`!ORBPOT`) |
+| `SCF-412` | the residual was still decreasing (by more than a factor 5) when `NSTEP` was reached | increase `NSTEP`, or continue from the restart file with `START=F` |
+| `SCF-413` | the energy change alternates in sign without a decreasing residual: oscillating | for metals use `!MERMIN` and enough k-points. Seed magnetic or orbital order (`!ORBPOT`), or start from a simpler functional |
+| `SCF-414` | the SCF converged, but the C1 probe from the output Hamiltonian found a lower energy | the final energy belongs to the lower state. If the state matters, compare starting points (`vespaw explore`) |
 
 The catalog is in `src/vespaw_error.f90` (`ERROR_LOOKUP`) and
 `python/vespaw/check.py` (`CATALOG`); add new entries to both this file

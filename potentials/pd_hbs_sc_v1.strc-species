@@ -1,0 +1,18 @@
+# PD -- pd_hbs_v2 with 4s4p semicore (ZV 18, ag_hbs_sc_v2 recipe), fixes PdO, promoted 2026-12-13.
+# ACWF volume error fcc/bcc/XO/X2O: pd_hbs_v2 +0.18/+0.19/+1.62/-0.03 %  ->  pd_hbs_sc_v1 +0.29/+0.30/+0.23/+0.09 %
+#   (regression_hard/setup_verification, fit_80ry.txt; O = o_ndlss_v0)
+# Header of pd_hbs_v2 follows.
+# PD -- HBS v2: pd_hbs_v1 (4d10, ZV=10) rebuilt with MATCHAE=T (PS partial waves matched
+#   to the all-electron waves, not the node-reduced ones), promoted 2026-12-04.
+# ACWF volume error fcc/bcc +0.18/-0.09 % (VASP Pd -0.10/-0.50), nu 0.18.
+# The default VARIATIONAL mixer converges since the 2026-12-04 mixer fix (benchmarked with PULAY).
+  !SPECIES NAME='PD' NPRO=2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='PD_HBS_SC_V1' EL='PD' ZV=18. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

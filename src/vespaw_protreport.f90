@@ -45,6 +45,12 @@ REAL(8)               ,SAVE :: GHSPREAD=0.D0,GHLIMIT=0.D0 ! [H]
 LOGICAL(4)            ,SAVE :: TQ=.FALSE.
 INTEGER(4)            ,SAVE :: NATQ=0,NDIMDQ=0
 REAL(8)   ,ALLOCATABLE,SAVE :: QL(:,:,:)    !(0:3,NAT,NDIMD) S,P,D,F
+!== SCF HISTORY OF THE CURRENT GEOMETRY FOR THE RUN-TIME DIAGNOSIS =====
+!== (PROTREPORT_DIAGNOSE, 2026-12-23). RING BUFFER OF THE LAST NHMAX ROWS ==
+INTEGER(4)  ,PARAMETER      :: NHMAX=40
+INTEGER(4)            ,SAVE :: NHIST=0          ! ROWS SINCE THE LAST GEOMETRY
+REAL(8)               ,SAVE :: RHIST(NHMAX)=0.D0 ! RESIDUAL
+REAL(8)               ,SAVE :: EHIST(NHMAX)=0.D0 ! TOTAL ENERGY [H]
 CHARACTER(*),PARAMETER      :: RULE='(80("="))'
 CHARACTER(*),PARAMETER      :: THIN='(80("-"))'
 END MODULE PROTREPORT_MODULE
@@ -469,11 +475,206 @@ END MODULE PROTREPORT_MODULE
       WRITE(NFIL,FMT='(I6,F22.8,A16,ES13.3,F11.2)') NFI,ETOT/EV,TRIM(DESTR) &
      &                                             ,RESIDUAL,TNOW-TROW
       CALL LIB$FLUSHFILE(NFIL)
+!     == HISTORY FOR THE DIAGNOSIS AT THE END OF THE RUN ========================
+      NHIST=NHIST+1
+      RHIST(MOD(NHIST-1,NHMAX)+1)=RESIDUAL
+      EHIST(MOD(NHIST-1,NHMAX)+1)=ETOT
+!     == AN ENERGY THAT IS NOT A NUMBER CANNOT RECOVER: STOP NOW (SCF-405) ======
+!     == INSTEAD OF RUNNING THE REMAINING NSTEP ITERATIONS ON NAN.        ======
+      IF(ETOT.NE.ETOT.OR.ABS(ETOT).GT.HUGE(ETOT)) THEN
+        CALL ERROR$MSG('THE TOTAL ENERGY IS NOT A NUMBER')
+        CALL ERROR$I4VAL('ITERATION',NFI)
+        CALL ERROR$STOP('PROTREPORT$ITERATION')
+      END IF
       EOLD=ETOT
       RESLAST=RESIDUAL
       TROW=TNOW
       NITER=NITER+1
       TFIRSTROW=.FALSE.
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE PROTREPORT$NEWGEOMETRY()
+!     **************************************************************************
+!     ** A NEW GEOMETRY STARTS A NEW SCF: THE DIAGNOSIS LOOKS AT ITS ROWS ONLY**
+!     **************************************************************************
+      USE PROTREPORT_MODULE, ONLY : NHIST
+      IMPLICIT NONE
+!     **************************************************************************
+      NHIST=0
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE PROTREPORT_DIAGNOSE(STATUS,C1VERDICT,NACC,NREJ,CODE,TEXT,FIX)
+!     **************************************************************************
+!     ** RUN-TIME DIAGNOSIS OF AN SCF THAT DID NOT END WELL (2026-12-23).     **
+!     ** CLASSIFIES THE LAST ROWS OF THE CURRENT GEOMETRY:                    **
+!     **   SCF-410  RESIDUAL GREW OR BECAME NOT A NUMBER (DIVERGING)          **
+!     **   SCF-411  RESIDUAL NO LONGER DECREASES (STALLED)                    **
+!     **   SCF-412  RESIDUAL STILL DECREASING WHEN NSTEP WAS REACHED          **
+!     **   SCF-413  ENERGY CHANGE ALTERNATES IN SIGN (OSCILLATING)            **
+!     **   SCF-414  CONVERGED, BUT THE C1 PROBE FOUND A LOWER ENERGY          **
+!     ** CODE=' ' IF THERE IS NOTHING TO REPORT. THE RESIDUAL TREND IS THE    **
+!     ** RATIO OF THE GEOMETRIC MEANS OF THE LAST AND THE FIRST QUARTER OF    **
+!     ** THE WINDOW (THE LAST 20 ROWS AT MOST).                               **
+!     **************************************************************************
+      USE PROTREPORT_MODULE, ONLY : NHIST,NHMAX,RHIST,EHIST
+      IMPLICIT NONE
+      CHARACTER(*),INTENT(IN)  :: STATUS
+      CHARACTER(*),INTENT(IN)  :: C1VERDICT
+      INTEGER(4)  ,INTENT(IN)  :: NACC,NREJ
+      CHARACTER(*),INTENT(OUT) :: CODE
+      CHARACTER(*),INTENT(OUT) :: TEXT
+      CHARACTER(*),INTENT(OUT) :: FIX
+      INTEGER(4)  ,PARAMETER   :: NWINMAX=20
+      REAL(8)     ,PARAMETER   :: RTINY=1.D-300
+      INTEGER(4)               :: NW,NQ,I,J,J0,NSIGN
+      REAL(8)                  :: RJ
+      REAL(8)                  :: R(NWINMAX),E(NWINMAX),RFIRST,RLAST,RATIO,FREJ
+      REAL(8)                  :: DE1,DE2
+      LOGICAL(4)               :: TNAN
+      CHARACTER(160)           :: LINE
+!     **************************************************************************
+      CODE=' '
+      TEXT=' '
+      FIX=' '
+      FREJ=0.D0
+      IF(NACC+NREJ.GT.0) FREJ=REAL(NREJ,KIND=8)/REAL(NACC+NREJ,KIND=8)
+!
+!     == CONVERGED: ONLY A FAILED CERTIFICATION IS REPORTED =====================
+      IF(TRIM(STATUS).EQ.'CONVERGED') THEN
+        IF(TRIM(C1VERDICT).EQ.'FAIL') THEN
+          CODE='SCF-414'
+          TEXT='The SCF converged, but the C1 probe restarted from the output' &
+     &       //' Hamiltonian found a lower energy: the first stopping point was' &
+     &       //' not a minimum.'
+          FIX='Use the final energy, which comes from the lower state. If the' &
+     &       //' state matters (spin or orbital order), compare other starting' &
+     &       //' points, for example with vespaw explore.'
+        END IF
+        RETURN
+      END IF
+      IF(TRIM(STATUS).NE.'NOT CONVERGED') RETURN
+!
+!     == LAST ROWS OF THE CURRENT GEOMETRY, OLDEST FIRST. A ZERO RESIDUAL IS ===
+!     == NOT YET COMPUTED (FIRST ROW) AND IS SKIPPED, AND SO ARE THE FIRST    ===
+!     == THREE WARM-UP ROWS WHEN THE GEOMETRY HAS AT LEAST TEN ROWS.          ===
+      J0=MAX(1,NHIST-NHMAX+1)
+      IF(NHIST.GE.10) J0=MAX(J0,4)
+      NW=0
+      DO J=NHIST,J0,-1
+        IF(NW.GE.NWINMAX) EXIT
+        RJ=RHIST(MOD(J-1,NHMAX)+1)
+        IF(RJ.EQ.RJ.AND.RJ.LE.0.D0) CYCLE
+        NW=NW+1
+        R(NW)=RJ
+        E(NW)=EHIST(MOD(J-1,NHMAX)+1)
+      ENDDO
+      R(1:NW)=R(NW:1:-1)
+      E(1:NW)=E(NW:1:-1)
+      IF(NW.LT.6) THEN
+        CODE='SCF-412'
+        WRITE(TEXT,FMT='("The SCF stopped after only ",I0," iterations at this geometry.")') NHIST
+        FIX='Increase NSTEP in !CONTROL!GENERIC, or continue from the restart' &
+     &     //' file with START=F.'
+        RETURN
+      END IF
+      TNAN=.FALSE.
+      DO I=1,NW
+        IF(R(I).NE.R(I).OR.E(I).NE.E(I)) TNAN=.TRUE.
+      ENDDO
+      NQ=MAX(2,NW/4)
+      RFIRST=0.D0
+      RLAST=0.D0
+      DO I=1,NQ
+        RFIRST=RFIRST+LOG(MAX(ABS(R(I)),RTINY))
+        RLAST=RLAST+LOG(MAX(ABS(R(NW-NQ+I)),RTINY))
+      ENDDO
+      RATIO=EXP((RLAST-RFIRST)/REAL(NQ,KIND=8))
+!     == SIGN CHANGES OF THE ENERGY CHANGE =====================================
+      NSIGN=0
+      DO I=2,NW-1
+        DE1=E(I)-E(I-1)
+        DE2=E(I+1)-E(I)
+        IF(DE1*DE2.LT.0.D0) NSIGN=NSIGN+1
+      ENDDO
+!
+      IF(TNAN.OR.RATIO.GT.3.D0) THEN
+        CODE='SCF-410'
+        IF(TNAN) THEN
+          TEXT='The residual or the energy became not a number.'
+        ELSE
+          WRITE(TEXT,FMT='("The residual grew by a factor ",ES8.1,'// &
+     &          '" over the last ",I0," iterations (diverging).")') RATIO,NW
+        END IF
+        FIX='Restart from the last restart file with a smaller step (smaller' &
+     &     //' DT or larger FRIC), SAFEORTHO=T or another optimizer (DAV). From' &
+     &     //' a cold start, converge PBE first or use STARTWAVE=''ATOMIC''.'
+      ELSE IF(RATIO.LT.0.2D0) THEN
+        CODE='SCF-412'
+        WRITE(TEXT,FMT='("The residual was still decreasing (factor ",ES8.1,'// &
+     &        '" over the last ",I0," iterations) when NSTEP was reached.")') RATIO,NW
+        FIX='Increase NSTEP in !CONTROL!GENERIC, or continue from the restart' &
+     &     //' file with START=F.'
+      ELSE IF(NW.GE.8.AND.REAL(NSIGN,KIND=8).GE.0.85D0*REAL(NW-2,KIND=8)) THEN
+        CODE='SCF-413'
+        WRITE(TEXT,FMT='("The energy change alternated in sign in ",I0," of the last ",'// &
+     &        'I0," iterations without a decreasing residual (oscillating).")') NSIGN,NW-2
+        FIX='Charge sloshing between two states: for metals use finite-temperature' &
+     &     //' occupations (!MERMIN) and enough k-points. For magnetic or' &
+     &     //' orbital-ordered systems seed the order (!ORBPOT) or start from a' &
+     &     //' converged restart of a simpler functional.'
+      ELSE
+        CODE='SCF-411'
+        WRITE(TEXT,FMT='("The residual did not decrease over the last ",I0,'// &
+     &        '" iterations (stalled, factor ",F5.2,").")') NW,RATIO
+        IF(FREJ.GT.0.4D0) THEN
+          WRITE(LINE,FMT='(" ",I0,"% of the variational steps were rejected.")') &
+     &          NINT(100.D0*FREJ)
+          TEXT=TRIM(TEXT)//TRIM(LINE)
+        END IF
+        FIX='Start from a converged restart of a simpler functional (PBE), try' &
+     &     //' STARTWAVE=''ATOMIC'' or the Davidson optimizer. For magnetic' &
+     &     //' systems seed the spin order (!ORBPOT). Many rejected steps mean the' &
+     &     //' state is hard to reach from this start: a different start helps.'
+      END IF
+      RETURN
+      END
+!
+!     ...1.........2.........3.........4.........5.........6.........7.........8
+      SUBROUTINE PROTREPORT_WRAP(NFIL,PREFIX,TEXT)
+!     **************************************************************************
+!     ** WRITES TEXT WRAPPED AT ABOUT 76 COLUMNS, THE FIRST LINE PREFIXED      **
+!     **************************************************************************
+      IMPLICIT NONE
+      INTEGER(4)  ,INTENT(IN) :: NFIL
+      CHARACTER(*),INTENT(IN) :: PREFIX
+      CHARACTER(*),INTENT(IN) :: TEXT
+      INTEGER(4)              :: I1,I2,L,NP,NWID
+!     **************************************************************************
+      NP=LEN(PREFIX)
+      NWID=MAX(30,76-NP)
+      L=LEN_TRIM(TEXT)
+      I1=1
+      DO WHILE(I1.LE.L)
+        I2=MIN(L,I1+NWID-1)
+        IF(I2.LT.L) THEN
+          DO WHILE(I2.GT.I1+20.AND.TEXT(I2+1:I2+1).NE.' ')
+            I2=I2-1
+          ENDDO
+        END IF
+        IF(I1.EQ.1) THEN
+          WRITE(NFIL,FMT='(A,A)') PREFIX,TEXT(I1:I2)
+        ELSE
+          WRITE(NFIL,FMT='(A,A)') REPEAT(' ',NP),TEXT(I1:I2)
+        END IF
+        I1=I2+1
+        DO WHILE(I1.LE.L.AND.TEXT(I1:I1).EQ.' ')
+          I1=I1+1
+        ENDDO
+      ENDDO
       RETURN
       END
 !
@@ -733,6 +934,8 @@ END MODULE PROTREPORT_MODULE
       CHARACTER(16)         :: C1VERDICT
       INTEGER(4)            :: NC1
       REAL(8)               :: C1DROP,C1DROPTOT,C1TOL
+      CHARACTER(8)          :: DCODE
+      CHARACTER(320)        :: DTEXT,DFIX
 !     **************************************************************************
       CALL PROTREPORT_UNIT(NFIL,TWRITE)
       IF(.NOT.TWRITE) RETURN
@@ -785,6 +988,19 @@ END MODULE PROTREPORT_MODULE
      &          '" eV, tolerance ",ES9.2," eV")') TRIM(C1VERDICT),NC1,C1DROPTOT/EV,C1TOL/EV
         END IF
         CALL PROTREPORT_KV(NFIL,'Certification (C1)',LINE)
+      END IF
+!     == RUN-TIME DIAGNOSIS (SCF-41X): .PROT STATUS SECTION AND STDERR ===========
+      CALL PROTREPORT_DIAGNOSE(STATUS,C1VERDICT,NACC,NREJ,DCODE,DTEXT,DFIX)
+      IF(DCODE.NE.' ') THEN
+        CALL PROTREPORT_WRAP(NFIL,'  Diagnosis                      : ' &
+     &                      ,TRIM(DCODE)//' '//TRIM(DTEXT))
+        CALL PROTREPORT_WRAP(NFIL,'  What to do                     : ',DFIX)
+        WRITE(0,FMT='(72("="))')
+        WRITE(0,FMT='("VESPAW WARNING ",A," (SEE THE .PROT FILE)")') TRIM(DCODE)
+        CALL PROTREPORT_WRAP(0,'',DTEXT)
+        CALL PROTREPORT_WRAP(0,'WHAT TO DO: ',DFIX)
+        WRITE(0,FMT='("ALL CODES: ERRORS.MD IN THE DOCUMENTATION")')
+        WRITE(0,FMT='(72("="))')
       END IF
 !
 !     ==========================================================================
@@ -1012,6 +1228,7 @@ END MODULE PROTREPORT_MODULE
       WRITE(NFIL,FMT=RULE)
       WRITE(NFIL,FMT='()')
       CALL PROTREPORT_KV(NFIL,'SCF',STATUS)
+      IF(DCODE.NE.' ') CALL PROTREPORT_KV(NFIL,'Warning',TRIM(DCODE)//' (see status above)')
       IF(C1VERDICT.NE.'NOT RUN'.AND.C1VERDICT.NE.'OFF') &
      &  CALL PROTREPORT_KV(NFIL,'Certification (C1)',C1VERDICT)
       WRITE(LINE,FMT='(I0)') NITER
