@@ -1,0 +1,17 @@
+# FR -- fr_hbs_sc_v1 with two f projectors (NPRO 2 2 2 2, the cs_hbs_sc_v2 recipe); v1 was 1.5-1.7 % too large in the oxides, promoted 2026-12-27.
+# ACWF volume error fcc/bcc/XO/X2O: fr_hbs_sc_v1 +0.19/-0.10/+1.53/+1.72 %  ->  fr_hbs_sc_v2 +0.13/-0.15/-0.53/-0.10 %
+#   (regression_hard/setup_verification, fit_80ry.txt; O = o_ndlss_v0; tested as candidates/fr_hbs_f2; XO nu 0.55 is fair)
+# Header of fr_hbs_sc_v1 follows.
+# FR -- HBS semicore (6s6p7s in valence, ZV 9), the cs_hbs_sc_v1 recipe (radii 0.5 RCOV), promoted 2026-12-09.
+# ACWF volume error fcc/bcc: fr_ndlss_sc_v0 (ZV 1) -2.24/-2.62 %  ->  fr_hbs_sc_v1 +0.19/-0.10 %
+#   (regression_hard/setup_verification, fit_80ry.txt, one k-mesh per EOS)
+  !SPECIES NAME='FR' NPRO=2 2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='FR_HBS_SC_V2' EL='FR' ZV=9. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

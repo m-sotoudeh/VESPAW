@@ -1,0 +1,23 @@
+# LU -- lu_hbs_sc_v1 with a second f projector (NPRO 2 2 2 2, the 5d v2 recipe); v1 was 1.4-2.1 % too large in the oxides, promoted 2026-12-27.
+# ACWF volume error fcc/bcc/XO/X2O: lu_hbs_sc_v1 +0.27/+0.33/+2.13/+1.35 %  ->  lu_hbs_sc_v2 -0.18/-0.07/+0.13/-0.08 %
+#   (regression_hard/setup_verification, fit_80ry.txt; O = o_ndlss_v0; tested as candidates/lu_hbs_f2)
+# Header of lu_hbs_sc_v1 follows.
+# LU -- PAW setup (HBS construction), rebuilt 2026-09-27
+# Replaces lu_ndlss_sc_v0 (see AUDIT.md), which the setup audit flagged.
+# Parameters: CP-PAW parameters/stp.cntl entry LU_HBS_SC; projectors
+#   NPRO=2 2 2 2 (two per s/p/d channel: the recipe that removed
+#   the NiO incompleteness collapse).
+# Checked: builds for an isolated atom (PBE) with no ghost state and no
+#   incompleteness warning. NOT yet validated in solids (lattice constants,
+#   cutoff convergence) unless stated in AUDIT.md.
+#
+  !SPECIES NAME='LU' NPRO=2 2 2 2 LRHOX=4 RAD/RCOV=1.2
+    !AUGMENT ID='LU_HBS_SC_V2' EL='LU' ZV=25. TYPE='HBS'
+             RBOX/RCOV=1.2 RCSM/RCOV=0.25
+             RCL/RCOV= 0.5 0.5 0.5 0.5
+             LAMBDA= 6. 6. 6. 6.
+      !GRID DMIN=1.E-6 DMAX=0.1 RMAX=10. !END
+      !POT  POW=3. RC/RCOV=0.5 !END
+      !CORE POW=3. RC/RCOV=0.5 !END
+    !END
+  !END

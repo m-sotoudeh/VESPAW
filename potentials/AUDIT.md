@@ -204,6 +204,50 @@ a wrong energy.
   the 20 h limit with the energy nearly flat. With a 30 h limit every point converged normally (up to
   24 h). `acwf.py fit --accept-stalled` was added for this case (last SCF energy of a timed-out point
   with at least 20 iterations and a last-5 spread within 1e-4 eV per cell), but no point needed it.
+- **Au oxides rerun with the Pulay mixer (2026-12-25).** 8 of the 14 Au XO/X2O points stopped at the
+  300-iteration limit with the VARIATIONAL mixer, energy flat (last-5 spread 4e-6 to 1.6e-4 eV) but the
+  residual stuck at 3e-5. With `MIXER='PULAY'` they converge in 24-36 iterations. The stalled energies
+  were 0.02 to 1.8 meV per cell above the converged ones, so a flat SCF energy is no proof of
+  convergence and `--accept-stalled` must not be used. The original decks are kept as `x.cntl.varmix`.
+- **XO and X2O for 41 more elements (2026-12-26).** Recommended setups of H-Ne, P-Ar, Ga-Kr, Nb-Xe
+  (4d, without Y Zr), Au-Rn, Fr, Ra, Ac and Lu, 82 oxides at 80 Ry (full fits in `fit_80ry.txt`).
+  On the scale of the Results table: 13 excellent, 36 good, 23 fair, 10 poor. The poor ones are the
+  noble-gas oxides He XO/X2O, Ne XO/X2O, Ar X2O and Kr X2O, where B0 is small and nu is ill-conditioned,
+  and two real setup errors: Fr (+1.5/+1.7 %) and Lu (+2.1/+1.4 %). Lu carries the full 4f shell with one f
+  projector, the case that the second f projector fixed for Hf-Hg. Both fixed on 2026-12-27 (next entry). Fair oxides follow the volume offset of the metal (Au, Bi, Pb, Tl, Te, Xe -0.4 to +0.9 %).
+- **Bench binary updated (2026-12-26).** The 24-core box now runs a build of `4de8143` with the
+  VARIATIONAL stagnation reset (`cba0c15`). On the stalled Au XO v1 deck it converges in 49 iterations to
+  within 3 micro-eV of Pulay (old binary: 300 iterations, 0.9 meV high), and Au XO v3 reproduces the
+  old converged energy to 1.2 micro-eV (61 instead of 78 iterations). Lanthanide and actinide oxides
+  (`oxB`) from Eu on run with the new binary.
+- **Lu and Fr with two f projectors (2026-12-27).** `lu_hbs_sc_v1` carried the 4f shell with one f
+  projector (NPRO 2 2 2 1), `fr_hbs_sc_v1` had no f projector (NPRO 2 2 2), the Cs and Ba pattern of
+  2026-12-11. With NPRO 2 2 2 2 (otherwise unchanged), promoted (fcc/bcc/XO/X2O, nu in brackets):
+  `lu_hbs_sc_v2` +0.27/+0.33/+2.13/+1.35 -> -0.18/-0.07/+0.13/-0.08 % (0.19/0.08/0.18/0.08),
+  `fr_hbs_sc_v2` +0.19/-0.10/+1.53/+1.72 -> +0.13/-0.15/-0.53/-0.10 % (0.14/0.17/0.55/0.11).
+  Fr XO (hypothetical rock-salt FrO) overshoots to -0.53 % (fair), as CsO does with `cs_hbs_sc_v2`.
+  An NDLSS Lu with two f projectors (`candidates/lu_nd_f2`) is as good on XO (+0.08 %) but worse on
+  the metals (-0.28/-0.21 %) and was not promoted. The fcc/bcc columns of the Results table for Lu and
+  Fr now show the v2 fits.
+- **XO and X2O of the lanthanides and actinides (2026-12-29).** Recommended setups of Ce-Yb and Th-Cm,
+  40 oxides at 80 Ry with the new bench binary, all 280 points converged (full fits in `fit_80ry.txt`).
+  7 excellent, 15 good, 18 fair, none poor, all within 0.7 %. XO (V0 error, %): Ce -0.17, Pr +0.28, Nd
+  +0.19, Pm +0.19, Sm +0.03, Eu +0.49, Gd +0.04, Tb -0.02, Dy -0.05, Ho -0.08, Er -0.07, Tm -0.01, Yb
+  +0.49, Th +0.46, Pa +0.06, U -0.63, Np -0.46, Pu -0.53, Am -0.26, Cm -0.57. X2O: Ce -0.23, Pr -0.02,
+  Nd -0.13, Pm -0.16, Sm -0.14, Eu +0.40, Gd -0.31, Tb -0.32, Dy -0.37, Ho -0.42, Er -0.38, Tm -0.30, Yb
+  +0.68, Th +0.63, Pa +0.43, U -0.34, Np -0.31, Pu -0.47, Am -0.13, Cm -0.50. Eu and Yb follow their
+  metals (+0.2 to +0.9 %). Two small systematic trends: X2O of Gd-Tm is 0.3-0.4 % too small while XO is
+  exact, and the Np, Pu and Cm oxides are 0.3-0.6 % too small (Am -0.26/-0.13) with metals within 0.35
+  %. Th and Pa X2O are 0.2-0.5 % larger than their metals. No oxide shows the 1.4-2 % error of Lu and Fr
+  v1. The untested Bk-Ha setups have no oxides.
+- **XO and X2O of Li, Na, Sc, V, Cr, Y, Zr (2026-12-29).** These 98 points ran on 2026-12-09/10 (old
+  bench binary, all converged) and had not been fitted. XO/X2O: Li -0.21/-0.07, Na -0.06/+0.13,
+  Sc +0.11/+0.10, V +0.05/+0.16, Cr -0.01/+0.02, Y +0.37/+0.19, Zr +0.36/+0.22 %. 5 excellent, 7 good,
+  2 fair (Y XO, Zr XO, which follow the 4d offset of +0.2 to +0.4 %). The last two gaps were run the
+  same day: Al X2O (not made before, Al had XO, XO2, X2O3) -0.19 % (good), and Fe X2O, whose points v1,
+  v2, v6 had stopped at the old 2 h limit at 54 iterations, now converged in 5300-6300 s: +0.04 %
+  (excellent). With this, every tested element has XO and X2O. A table of all recommended setups is
+  in `VERIFICATION.md`.
 - **VASP references with one k-mesh (2026-12-14).** The VASP decks set KSPACING per volume, so the
   mesh changed inside the EOS and put steps into E(V) (negative B1 for some 5d metals). `vasp_eos.py`
   now uses one mesh from the V0 cell, as `acwf.py`. The 5d VASP columns were rerun: Os, Ir, Pt, Au
@@ -241,7 +285,8 @@ a wrong energy.
   +0.2 %, Tl/Pb/At about +0.5 %, Bi -0.6 %, Po 0. Open lead: the frozen-core treatment, since our
   setups with VASP's small valence are far off where VASP is not (Cu ZV 11 -4.1 % vs VASP +1.0 %,
   Au ZV 11 -6.9 % vs VASP 0 %). Resolved by MATCHAE (see the update above).
-- Oxides of the remaining elements, and the slow SCF start of the low-symmetry transition-metal oxides.
+- The slow SCF start of the low-symmetry transition-metal oxides (all tested elements have XO and
+  X2O since 2026-12-29).
 - The heavy lanthanides (+2 to +3 %) are too large. Nd (-1.5 / -2.2 %) is close to VASP Nd (-1.0 / -1.4 %).
 - VASP Gd (4f in the valence) gives no usable fit. (VASP Re_pv runs with the one-mesh decks
   of 2026-12-14.)
@@ -284,7 +329,7 @@ a wrong energy.
 | F | `f_hbs_v1` | 7 | -0.62 % | -0.36 % | 0.65 / 0.41 | fair | - | - | - |
 | Fe | `fe_hbs_sc_v2` | 16 | -0.13 % | +0.15 % | 0.19 / 0.16 | good | Fe | -0.55 / -0.36 % | 0.58 / 0.36 |
 | Fm | `fm_hbs_sc_v1` | 22 | - | - | - | not tested | - | - | - |
-| Fr | `fr_hbs_sc_v1` | 9 | +0.19 % | -0.10 % | 0.20 / 0.13 | good | - | - | - |
+| Fr | `fr_hbs_sc_v2` | 9 | +0.13 % | -0.15 % | 0.14 / 0.17 | good | - | - | - |
 | Ga | `ga_hbs_sc_v2` | 21 | +0.05 % | +0.15 % | 0.64 / 0.15 | fair | Ga_d | +0.07 / +0.07 % | 0.56 / 0.12 |
 | Gd | `gd_hbs_sc_v2` | 18 | +0.46 % | -1.51 % | 1.78 / 1.60 | poor | Gd | -11.77 / -12.76 % | 12.73 / 13.74 |
 | Ge | `ge_hbs_sc_v2` | 22 | +1.26 % | +0.78 % | 2.55 / 0.78 | poor | Ge_d | +1.38 / +0.63 % | 2.60 / 0.66 |
@@ -302,7 +347,7 @@ a wrong energy.
 | La | `la_hbs_sc_v2` | 11 | +0.17 % | -0.42 % | 0.22 / 0.42 | fair | La | +0.95 / +0.33 % | 1.29 / 2.86 |
 | Li | `li_hbs_sc_v1` | 3 | +0.08 % | -0.06 % | 0.08 / 0.06 | excellent | Li_sv | -3.46 / +0.40 % | 4.52 / 1.94 |
 | Lr | `lr_hbs_sc_v1` | 25 | - | - | - | not tested | - | - | - |
-| Lu | `lu_hbs_sc_v1` | 25 | +0.30 % | +0.39 % | 0.31 / 0.39 | fair | Lu | +0.20 / +0.33 % | 0.23 / 0.36 |
+| Lu | `lu_hbs_sc_v2` | 25 | -0.18 % | -0.07 % | 0.19 / 0.08 | good | Lu | +0.20 / +0.33 % | 0.23 / 0.36 |
 | Md | `md_hbs_sc_v1` | 23 | - | - | - | not tested | - | - | - |
 | Mg | `mg_hbs_sc_v1` | 10 | +0.20 % | +0.05 % | 0.20 / 0.05 | good | - | - | - |
 | Mn | `mn_hbs_sc_v2` | 15 | -0.05 % | +0.10 % | 0.09 / 0.11 | good | Mn_pv | -0.10 / -0.10 % | 0.11 / 0.12 |

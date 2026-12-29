@@ -28,7 +28,19 @@ directly copy-pasteable into a `.strc` file's `!STRUCTURE` block), with a
 header comment recording: source, which standard-vs-semicore variant was
 picked and why, and known limitations.
 
-## Status (2026-09-04): populated, full periodic table, mostly NOT production-validated
+## Status
+
+`RECOMMENDED.txt` names one setup per element. The recommended setups are
+verified against the all-electron equations of state of the ACWF
+verification study (fcc and bcc crystals and the oxides XO and X2O, PBE):
+see **`VERIFICATION.md`** for a table of every element and `AUDIT.md` for
+the details and the history of each setup. The heavy actinides Bk to Lr
+and Rf, Ha are not tested yet.
+
+## History: first population of the library (2026-09-04)
+
+The text below describes how the library was first filled. Most of these
+setups have since been rebuilt and verified (see `AUDIT.md`).
 
 105 elements (H through element 104/105, `0_` "ghost/vacuum" species
 excluded), one file each. Element/variant *structure* (`NPRO`, `ID`, `ZV`) —

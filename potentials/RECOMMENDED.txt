@@ -33,7 +33,7 @@ Eu  eu_hbs_sc_v2
 F   f_hbs_v1
 Fe  fe_hbs_sc_v2
 Fm  fm_hbs_sc_v1
-Fr  fr_hbs_sc_v1
+Fr  fr_hbs_sc_v2
 Ga  ga_hbs_sc_v2
 Gd  gd_hbs_sc_v2
 Ge  ge_hbs_sc_v2
@@ -51,7 +51,7 @@ Kr  kr_hbs_v1
 La  la_hbs_sc_v2
 Li  li_hbs_sc_v1
 Lr  lr_hbs_sc_v1
-Lu  lu_hbs_sc_v1
+Lu  lu_hbs_sc_v2
 Md  md_hbs_sc_v1
 Mg  mg_hbs_sc_v1
 Mn  mn_hbs_sc_v2

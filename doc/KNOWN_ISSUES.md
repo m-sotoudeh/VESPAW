@@ -59,24 +59,29 @@ occupations (`OPTIMIZER='EDFT' MIXER='VARIATIONAL'`).
 ## PAW setup library (`potentials`)
 
 `potentials/RECOMMENDED.txt` names one setup per element. The recommended
-setups are benchmarked against the all-electron equations of state of the
-ACWF verification study (fcc and bcc crystals, PBE), with the results in
-`potentials/AUDIT.md`. Of the 105 elements, 42 are graded excellent or good,
-35 fair and 12 poor, and 16 are not yet benchmarked.
+setups are verified against the all-electron equations of state of the
+ACWF verification study (PBE) in four structures: fcc, bcc, XO and X2O.
+`potentials/VERIFICATION.md` has the table of every element,
+`potentials/AUDIT.md` the details. Of the 96 tested elements, 2 are
+graded excellent, 31 good, 47 fair and 16 poor by their worst structure.
+Across all 382 equations of state (O without oxides), 79 are excellent,
+175 good, 105 fair and 23 poor. Apart from the noble-gas oxides of He to
+Kr, all 182 oxides are within 0.9 % in volume.
 
-- **Poor grades.** Ag, Ge, Hg, Sb, Se and Sn deviate by the same amount
-  (within 0.25 %) when the same protocol is run with an independent PAW
-  code and its own datasets, so their grade reflects the protocol
-  (smearing, k-points) rather than the setup. The lanthanides Pm, Sm, Gd,
-  Tb, Dy and Ho are up to 1.5 % off in volume.
-- **Not yet benchmarked:** the 5d metals Hf, Ta, W, Re, Os, Ir and Pt,
-  whose setups were replaced recently, the heavy actinides Bk to Lr, and
-  Rf and Ha.
+- **Poor grades.** They fall in three groups:
+  - Ag, Ge, Hg, Sb, Se and Sn metals deviate by the same amount (within
+    0.25 %) when the same protocol is run with an independent PAW code
+    and its own datasets, so their grade reflects the protocol (smearing,
+    k-points) rather than the setup.
+  - The metals of the lanthanides Pm, Sm, Gd, Tb, Dy and Ho are up to
+    1.5 % off in volume, while their oxides are within 0.5 %.
+  - The oxides of He, Ne, Ar and Kr are hypothetical and barely bound
+    (B0 down to 0.4 GPa), so a sub-meV energy error moves V0 by percent.
+    Their metals are within 0.5 %.
+- **Not yet tested:** the heavy actinides Bk to Lr, and Rf and Ha.
 - A runtime check stops a calculation whose self-consistent state
   collapses into a ghost state of a setup (error `SCF-404`, see
   `ERRORS.md`) instead of returning a wrong energy.
-- The full ACWF verification (four unaries and six oxides for every
-  element) is in progress.
 
 Validate a setup for your system before production use; the setups in
 `testsuite/` are validated.

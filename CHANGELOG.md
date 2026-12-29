@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- PAW setups: Lu and Fr get two f projectors (`lu_hbs_sc_v2`,
+  `fr_hbs_sc_v2`). Their oxides were 1.4 to 2.1 % too large and are now
+  within 0.55 % (Lu within 0.2 % in all four structures). Every
+  recommended setup except Bk to Lr, Rf and Ha is now verified against
+  the ACWF all-electron equations of state in fcc, bcc, XO and X2O. The
+  results are in the new table `potentials/VERIFICATION.md`. Apart from
+  the hypothetical, barely bound oxides of He to Kr, all 182 oxides are
+  within 0.9 % in volume.
 - Run-time diagnosis: when the SCF ends without converging, the `.prot`
   status section, the summary and standard error name what went wrong,
   from the last 20 iterations of the last geometry: diverging
