@@ -159,7 +159,7 @@ Information and will also be archived on Zenodo.
 | [doc/manual.pdf](doc/manual.pdf) | Input reference (all blocks and keywords) |
 | [doc/INSTALL.md](doc/INSTALL.md) | Installation and build options |
 | [doc/USAGE.md](doc/USAGE.md) | Running calculations, YAML input, Python API, test suite |
-| [potentials/README.md](potentials/README.md) | The PAW setup library |
+| [potentials/README.md](potentials/README.md) | The PAW setup library, verification table in [potentials/VERIFICATION.md](potentials/VERIFICATION.md) |
 
 ## Layout
 

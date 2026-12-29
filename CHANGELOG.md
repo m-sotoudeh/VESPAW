@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.5 — 2026-12-29
 
 - PAW setups: Lu and Fr get two f projectors (`lu_hbs_sc_v2`,
   `fr_hbs_sc_v2`). Their oxides were 1.4 to 2.1 % too large and are now
